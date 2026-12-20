@@ -149,7 +149,7 @@ def _make_ctx(
         target_gid=os.getgid(),
         target_user="tester",
         euid=os.getuid(),
-        version="1.1.0",
+        version="1.1.1",
         is_linux=True,
         strict_privacy=strict_privacy,
         offline=offline,

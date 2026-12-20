@@ -15,7 +15,7 @@
 
 ---
 
-一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.1.0`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸，以及選配的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`）。
+一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.1.1`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸，以及選配的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`）。
 
 > 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
 

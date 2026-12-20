@@ -554,5 +554,109 @@ class TestContainersAndDiff(unittest.TestCase):
             )
 
 
+class TestRegressionFixes(unittest.TestCase):
+    def test_file_meta_follows_symlink_permissions(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as td:
+            d = Path(td)
+            safe_target = d / "safe.sh"
+            safe_target.write_text("#!/bin/sh\n")
+            os.chmod(safe_target, 0o644)
+            safe_link = d / "link_safe.sh"
+            safe_link.symlink_to(safe_target)
+
+            meta_safe = scan.file_meta(safe_link)
+            self.assertTrue(meta_safe["is_link"])
+            self.assertFalse(meta_safe["world_writable"])
+            self.assertFalse(meta_safe["group_writable"])
+            self.assertEqual(meta_safe["mode"], "0o644")
+
+            bad_target = d / "bad.sh"
+            bad_target.write_text("#!/bin/sh\n")
+            os.chmod(bad_target, 0o666)
+            bad_link = d / "link_bad.sh"
+            bad_link.symlink_to(bad_target)
+
+            meta_bad = scan.file_meta(bad_link)
+            self.assertTrue(meta_bad["is_link"])
+            self.assertTrue(meta_bad["world_writable"])
+            self.assertEqual(meta_bad["mode"], "0o666")
+
+            dangling = d / "dangling.sh"
+            dangling.symlink_to(d / "does_not_exist")
+            meta_dang = scan.file_meta(dangling)
+            self.assertTrue(meta_dang["is_link"])
+            self.assertFalse(meta_dang["world_writable"])
+            self.assertFalse(meta_dang["group_writable"])
+
+    def test_safe_read_text_virtual_fs_ignores_synthetic_st_size(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as td:
+            f = Path(td) / "enabled"
+            f.write_text("Y\n", encoding="utf-8")
+            with mock.patch.object(scan, "_regular_size", return_value=4096):
+                # Regular non-virtual path exceeding max_bytes is still skipped
+                self.assertIsNone(scan.safe_read_text(f, max_bytes=16, allow_in_strict=True))
+                # Virtual /sys/ path with synthetic PAGE_SIZE st_size succeeds
+                with mock.patch("os.path.realpath", return_value="/sys/module/apparmor/parameters/enabled"):
+                    self.assertEqual(
+                        scan.safe_read_text(f, max_bytes=16, allow_in_strict=True),
+                        "Y\n",
+                    )
+
+    def test_sshd_effective_config_reconciliation(self):
+        static = []
+        summary = {}
+        scan.parse_sshd_config_text(
+            "PermitRootLogin yes\nPasswordAuthentication yes\n",
+            "/etc/ssh/sshd_config",
+            static,
+            summary,
+        )
+        eff = scan.parse_sshd_effective_config(
+            "permitrootlogin prohibit-password\npasswordauthentication no\n"
+        )
+        reconciled = []
+        scan.reconcile_sshd_findings(static, eff, summary, reconciled)
+        self.assertEqual(summary["permit_root_login"], "prohibit-password")
+        self.assertEqual(summary["password_auth"], "no")
+        self.assertTrue(all(f["severity"] == scan.INFO for f in reconciled))
+        self.assertEqual({f["code"] for f in reconciled}, {"sshd_directive_overridden"})
+
+        # Effective config exposing PermitRootLogin yes when static files omitted it
+        reconciled2 = []
+        summary2 = {}
+        scan.reconcile_sshd_findings(
+            [],
+            scan.parse_sshd_effective_config("permitrootlogin yes\n"),
+            summary2,
+            reconciled2,
+        )
+        self.assertTrue(any(f["code"] == "sshd_permit_root_login" and f["severity"] == scan.MEDIUM for f in reconciled2))
+
+        # Empty effective config preserves static findings
+        reconciled3 = []
+        scan.reconcile_sshd_findings(static, {}, {}, reconciled3)
+        self.assertEqual(reconciled3, static)
+
+    def test_standard_sourced_dotfile_filtering(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as td:
+            home = Path(td)
+            old_home = scan.HOME_S
+            try:
+                scan.HOME_S = str(home)
+                profile = home / ".profile"
+                bashrc = home / ".bashrc"
+                aliases = home / ".bash_aliases"
+                self.assertTrue(scan._is_standard_sourced_dotfile(str(bashrc), str(profile)))
+                self.assertTrue(scan._is_standard_sourced_dotfile(str(aliases), str(bashrc)))
+                self.assertFalse(scan._is_standard_sourced_dotfile(str(home / ".evil.sh"), str(bashrc)))
+                self.assertFalse(scan._is_standard_sourced_dotfile("/tmp/.bashrc", str(profile)))
+
+                # Symlink from standard dotfile name to /tmp must still be flagged
+                aliases.symlink_to("/tmp/evil_aliases.sh")
+                self.assertFalse(scan._is_standard_sourced_dotfile(str(aliases), str(bashrc)))
+            finally:
+                scan.HOME_S = old_home
+
+
 if __name__ == "__main__":
     unittest.main()

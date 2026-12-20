@@ -92,7 +92,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 
 def _resolve_target_user() -> tuple:
@@ -313,7 +313,11 @@ def safe_read_text(
     try:
         _guard(path)
         size = _regular_size(path)
-        if size is None or size > max_bytes:
+        if size is None:
+            return None
+        # Linux virtual filesystems report synthetic st_size (0 for /proc, PAGE_SIZE for /sys).
+        is_virtual = os.path.realpath(str(path)).startswith(("/sys/", "/proc/"))
+        if not is_virtual and size > max_bytes:
             return None
         with open(path, "rb") as fh:
             data = fh.read(max_bytes + 1)
@@ -338,7 +342,10 @@ def safe_read_bytes(
     try:
         _guard(path)
         size = _regular_size(path)
-        if size is None or size > max_bytes:
+        if size is None:
+            return None
+        is_virtual = os.path.realpath(str(path)).startswith(("/sys/", "/proc/"))
+        if not is_virtual and size > max_bytes:
             return None
         with open(path, "rb") as fh:
             return fh.read(max_bytes)
@@ -683,15 +690,34 @@ def file_meta(path: Any) -> dict | None:
     mode = st.st_mode
     is_link = stat.S_ISLNK(mode)
     target = ""
+    target_mode = None
+    target_uid = None
+    target_gid = None
     if is_link:
         try:
             target = os.readlink(path)
         except OSError:
             target = ""
+        # POSIX symlink bits are always 0o777 and do not govern write access;
+        # evaluate permissions against the resolved target when present.
+        try:
+            tst = os.stat(path)
+            tmode = tst.st_mode
+            target_mode = oct(stat.S_IMODE(tmode))
+            target_uid = tst.st_uid
+            target_gid = tst.st_gid
+            world_writable = bool(tmode & stat.S_IWOTH)
+            group_writable = bool(tmode & stat.S_IWGRP)
+        except OSError:
+            world_writable = False
+            group_writable = False
+    else:
+        world_writable = bool(mode & stat.S_IWOTH)
+        group_writable = bool(mode & stat.S_IWGRP)
     return {
         "path": str(path),
         "size": st.st_size,
-        "mode": oct(stat.S_IMODE(mode)),
+        "mode": target_mode if (is_link and target_mode is not None) else oct(stat.S_IMODE(mode)),
         "uid": st.st_uid,
         "gid": st.st_gid,
         "mtime": st.st_mtime,
@@ -699,13 +725,16 @@ def file_meta(path: Any) -> dict | None:
         "mtime_str": fmt_ts(st.st_mtime),
         "is_link": is_link,
         "link_target": target,
+        "target_mode": target_mode,
+        "target_uid": target_uid,
+        "target_gid": target_gid,
         "is_dir": stat.S_ISDIR(mode),
         "is_reg": stat.S_ISREG(mode),
         "is_exec": bool(mode & 0o111) and stat.S_ISREG(mode),
         "is_suid": bool(mode & stat.S_ISUID),
         "is_sgid": bool(mode & stat.S_ISGID),
-        "world_writable": bool(mode & stat.S_IWOTH),
-        "group_writable": bool(mode & stat.S_IWGRP),
+        "world_writable": world_writable,
+        "group_writable": group_writable,
         "sticky": bool(mode & stat.S_ISVTX),
     }
 
@@ -1107,8 +1136,91 @@ def parse_sshd_config_text(text: str, path: str, findings: list, summary: dict) 
             summary.setdefault("ports", []).append(val)
 
 
+def parse_sshd_effective_config(text: str) -> dict:
+    """Extract allowlisted effective directives from `sshd -T` output."""
+    allowed = {
+        "permitrootlogin",
+        "passwordauthentication",
+        "permitemptypasswords",
+        "kbdinteractiveauthentication",
+        "authorizedkeyscommand",
+        "authorizedkeysfile",
+        "gatewayports",
+    }
+    effective: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip()
+        if key in allowed:
+            effective[key] = val.lower()
+    return effective
+
+
+def reconcile_sshd_findings(static_findings: list, effective: dict, summary: dict, findings: list) -> None:
+    """Reconcile static sshd_config findings against effective `sshd -T` settings."""
+    if not effective:
+        findings.extend(static_findings)
+        return
+    mapping = {
+        "permitrootlogin": "permit_root_login",
+        "passwordauthentication": "password_auth",
+        "permitemptypasswords": "permit_empty_passwords",
+    }
+    for eff_key, sum_key in mapping.items():
+        if eff_key in effective:
+            summary[sum_key] = effective[eff_key]
+    summary["effective_source"] = "sshd -T"
+
+    override_checks = {
+        "sshd_permit_root_login": ("permitrootlogin", "yes"),
+        "sshd_password_auth_enabled": ("passwordauthentication", "yes"),
+        "sshd_permit_empty_passwords": ("permitemptypasswords", "yes"),
+    }
+    active_codes = set()
+    for f in static_findings:
+        code = f.get("code", "")
+        if code in override_checks:
+            eff_key, risky_val = override_checks[code]
+            eff_val = effective.get(eff_key)
+            if eff_val is not None and eff_val != risky_val:
+                findings.append(make_finding(
+                    INFO, "ssh", "sshd_directive_overridden",
+                    f"Static sshd directive overridden by effective config ({eff_key} {eff_val})",
+                    path=f.get("path", ""),
+                    detail=f"overridden by sshd -T ({eff_key} {eff_val}); raw: {f.get('detail', '')}",
+                ))
+                continue
+        active_codes.add(code)
+        findings.append(f)
+
+    if effective.get("permitrootlogin") == "yes" and "sshd_permit_root_login" not in active_codes:
+        findings.append(make_finding(
+            MEDIUM, "ssh", "sshd_permit_root_login",
+            "SSH allows direct root login with passwords (PermitRootLogin yes)",
+            path="/etc/ssh/sshd_config", detail="effective sshd -T: permitrootlogin yes",
+        ))
+    if effective.get("passwordauthentication") == "yes" and "sshd_password_auth_enabled" not in active_codes:
+        findings.append(make_finding(
+            LOW, "ssh", "sshd_password_auth_enabled",
+            "SSH password authentication is enabled (PasswordAuthentication yes)",
+            path="/etc/ssh/sshd_config", detail="effective sshd -T: passwordauthentication yes",
+        ))
+    if effective.get("permitemptypasswords") == "yes" and "sshd_permit_empty_passwords" not in active_codes:
+        findings.append(make_finding(
+            HIGH, "ssh", "sshd_permit_empty_passwords",
+            "SSH allows empty passwords (PermitEmptyPasswords yes)",
+            path="/etc/ssh/sshd_config", detail="effective sshd -T: permitemptypasswords yes",
+        ))
+
+
 def scan_sshd_config(findings: list) -> dict:
     summary: dict[str, Any] = {}
+    static_findings: list = []
     paths = [Path("/etc/ssh/sshd_config")]
     conf_d = Path("/etc/ssh/sshd_config.d")
     if conf_d.is_dir():
@@ -1128,7 +1240,14 @@ def scan_sshd_config(findings: list) -> dict:
             ))
         text = safe_read_text(p, purpose="sshd_config")
         if text:
-            parse_sshd_config_text(text, str(p), findings, summary)
+            parse_sshd_config_text(text, str(p), static_findings, summary)
+
+    effective: dict[str, str] = {}
+    if not STRICT_PRIVACY and IS_LINUX and UID == 0 and shutil.which("sshd"):
+        rc, out, _ = run_cmd(["sshd", "-T"], timeout=3.0)
+        if rc == 0 and out:
+            effective = parse_sshd_effective_config(out)
+    reconcile_sshd_findings(static_findings, effective, summary, findings)
     return summary
 
 
@@ -1614,13 +1733,15 @@ def parse_systemd_unit(text: str, path: str, meta: dict | None, findings: list, 
         # Check target binary permissions if unit runs as root (default or User=root)
         if binary.startswith("/") and os.path.exists(binary) and (not user or user == "root"):
             bmeta = file_meta(binary)
-            if bmeta and (bmeta["world_writable"] or (bmeta["uid"] != 0 and path.startswith("/etc/systemd/system"))):
-                findings.append(make_finding(
-                    HIGH, "persistence", "systemd_root_writable_target",
-                    f"Root systemd unit executes non-root or world-writable binary: {binary}",
-                    path=path, detail=f"target={binary} mode={bmeta['mode']} uid={bmeta['uid']}",
-                    ts=meta["mtime"] if meta else None,
-                ))
+            if bmeta:
+                eff_uid = bmeta["target_uid"] if (bmeta["is_link"] and bmeta["target_uid"] is not None) else bmeta["uid"]
+                if bmeta["world_writable"] or (eff_uid != 0 and path.startswith("/etc/systemd/system")):
+                    findings.append(make_finding(
+                        HIGH, "persistence", "systemd_root_writable_target",
+                        f"Root systemd unit executes non-root or world-writable binary: {binary}",
+                        path=path, detail=f"target={binary} mode={bmeta['mode']} uid={eff_uid}",
+                        ts=meta["mtime"] if meta else None,
+                    ))
 
     return {"path": path, "user": user, "exec_count": len(exec_lines), "env_keys": env_keys}
 
@@ -1853,6 +1974,39 @@ def scan_init_udev_motd(findings: list, recent_cutoff: float, recent_items: list
 
 
 SOURCE_RE = re.compile(r"(?:^|[;&|]\s*)(?:\.|source)\s+(['\"]?)([^'\"\s;&|]+)\1")
+STANDARD_SHELL_DOTFILES = frozenset((
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".bash_functions",
+    ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+    ".zaliases", ".cshrc", ".tcshrc", ".kshrc", ".bash_completion",
+))
+
+
+def _is_standard_sourced_dotfile(target: str, source_file: str) -> bool:
+    """Allow stock shell dotfiles sourced directly inside the same/home dir unless symlinked to a risky path."""
+    norm_t = os.path.normpath(target)
+    if any(norm_t.startswith(pre) for pre in RISKY_EXEC_PREFIXES):
+        return False
+    base = os.path.basename(norm_t)
+    if base not in STANDARD_SHELL_DOTFILES:
+        return False
+    parent = os.path.dirname(norm_t)
+    allowed_parents = {os.path.normpath(os.path.dirname(source_file)), os.path.normpath(HOME_S)}
+    if UID == 0:
+        allowed_parents.add("/root")
+    if parent not in allowed_parents:
+        return False
+    if os.path.lexists(norm_t):
+        real_t = os.path.realpath(norm_t)
+        risky_reals = RISKY_EXEC_PREFIXES + tuple(
+            os.path.realpath(pre.rstrip("/")) + "/" for pre in RISKY_EXEC_PREFIXES
+        )
+        if any(real_t.startswith(pre) for pre in risky_reals):
+            return False
+        if real_t != norm_t and _is_risky_exec_path(real_t):
+            return False
+    return True
+
+
 ALIAS_SHADOW_RE = re.compile(r"^\s*alias\s+(sudo|su|ssh|passwd|curl|wget|ps|ss|netstat|lsof)\s*=", re.M)
 EXPORT_SECRET_RE = re.compile(
     r"^\s*(?:export\s+)?([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD|WD)?|AUTH|CREDENTIAL)[A-Z0-9_]*)\s*=\s*(['\"]?)([^\s'\"`#]{8,})\2"
@@ -1929,7 +2083,7 @@ def scan_shell_rc_and_path(findings: list) -> None:
             for m_src in SOURCE_RE.finditer(line):
                 target = os.path.expanduser(m_src.group(2).replace("$HOME", HOME_S).replace("${HOME}", HOME_S))
                 if target.startswith("/"):
-                    if _is_risky_exec_path(target):
+                    if _is_risky_exec_path(target) and not _is_standard_sourced_dotfile(target, rp):
                         findings.append(make_finding(
                             HIGH, "persistence", "rc_sources_risky_path",
                             f"Shell startup file sources script from risky path: {target}",
