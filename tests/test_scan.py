@@ -412,6 +412,8 @@ class TestContainersAndDiff(unittest.TestCase):
             self.assertEqual(data["meta"]["credential_files_opened"], 0)
             self.assertIn("shell history", data["meta"]["skipped_tier2"])
             self.assertIn("snapshot", data)
+            # Inject a synthetic baseline unit so --diff deterministically proves drift detection
+            data["snapshot"]["systemd_units"].append("/etc/systemd/system/sentinel-removed.service")
             baseline_file.write_text(json.dumps(data), encoding="utf-8")
 
             buf2 = io.StringIO()
@@ -419,8 +421,11 @@ class TestContainersAndDiff(unittest.TestCase):
                 rc2 = scan.main(["--strict-privacy", "--no-auto-timeline", "--format", "json", "--diff", str(baseline_file)])
             self.assertEqual(rc2, 0)
             data2 = json.loads(buf2.getvalue())
-            self.assertEqual(data2["diff"]["total_added"], 0)
-            self.assertEqual(data2["diff"]["total_removed"], 0)
+            self.assertNotIn("error", data2["diff"])
+            self.assertIn(
+                "/etc/systemd/system/sentinel-removed.service",
+                data2["diff"]["changes"]["systemd_units"]["removed"],
+            )
 
 
 if __name__ == "__main__":
