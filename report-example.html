@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linux Server Security Scan Report (Example)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .mono {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 12.5px;
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 960px;
+    margin: 24px auto;
+    padding: 0 16px;
+  }
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border, #e5e7eb);
+  }
+  .title { margin: 0; font-size: 18px; font-weight: 600; }
+  .meta { margin: 4px 0 0; font-size: 12.5px; color: var(--muted-foreground, #6b7280); }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border, #e5e7eb);
+    white-space: nowrap;
+  }
+  .badge-ok {
+    background: color-mix(in srgb, var(--chart-2, #16a34a) 14%, transparent);
+    color: var(--chart-2, #15803d);
+    border-color: color-mix(in srgb, var(--chart-2, #16a34a) 35%, transparent);
+  }
+  .badge-med {
+    background: color-mix(in srgb, var(--chart-3, #d97706) 14%, transparent);
+    color: var(--chart-3, #b45309);
+    border-color: color-mix(in srgb, var(--chart-3, #d97706) 35%, transparent);
+  }
+  .badge-low {
+    background: var(--muted, #f3f4f6);
+    color: var(--muted-foreground, #4b5563);
+    border-color: var(--border, #e5e7eb);
+  }
+  .badge-high {
+    background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
+    color: var(--destructive, #b91c1c);
+    border-color: color-mix(in srgb, var(--destructive, #dc2626) 35%, transparent);
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 10px;
+  }
+  .kpi {
+    background: var(--card, #f9fafb);
+    color: var(--card-foreground, #171717);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+  }
+  .kpi-label { font-size: 11.5px; color: var(--muted-foreground, #6b7280); margin-bottom: 4px; }
+  .kpi-val { font-size: 20px; font-weight: 700; line-height: 1.2; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted-foreground, #6b7280); margin-top: 2px; }
+  .section {
+    background: var(--card, #ffffff);
+    color: var(--card-foreground, #171717);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 16px;
+  }
+  .section h2 { margin: 0 0 10px; font-size: 14.5px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border, #e5e7eb); vertical-align: top; }
+  th { font-size: 11.5px; font-weight: 600; color: var(--muted-foreground, #6b7280); text-transform: uppercase; letter-spacing: 0.03em; }
+  tr:last-child td { border-bottom: none; }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill {
+    cursor: pointer;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--border, #d1d5db);
+    background: var(--background, #ffffff);
+    color: var(--foreground, #374151);
+  }
+  .pill[aria-pressed="true"] {
+    background: var(--primary, #0f172a);
+    color: var(--primary-foreground, #ffffff);
+    border-color: var(--primary, #0f172a);
+  }
+  .search-input {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border, #d1d5db);
+    background: var(--background, #ffffff);
+    color: var(--foreground, #171717);
+    font-size: 12.5px;
+    min-width: 210px;
+  }
+  .finding {
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 10px;
+    background: var(--background, #ffffff);
+  }
+  .finding-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .finding-title { font-weight: 600; font-size: 13.5px; }
+  .finding-grid {
+    display: grid;
+    grid-template-columns: 100px 1fr;
+    gap: 6px 12px;
+    font-size: 12.5px;
+  }
+  .finding-k { color: var(--muted-foreground, #6b7280); font-weight: 500; }
+  .path-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .copy-btn {
+    cursor: pointer;
+    padding: 1px 7px;
+    font-size: 11px;
+    border-radius: 4px;
+    border: 1px solid var(--border, #d1d5db);
+    background: var(--muted, #f3f4f6);
+    color: var(--foreground, #374151);
+  }
+  .low-list { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+  .hidden { display: none !important; }
+  .empty-note { display: none; color: var(--muted-foreground, #6b7280); font-size: 13px; margin: 8px 0 0; }
+  a { color: var(--primary, #0284c7); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <h1 class="title">Linux Server Security Scan Report</h1>
+      <p class="meta">
+        Host: <span class="mono">prod-api-01</span> · Ubuntu 24.04.1 LTS (Kernel <span class="mono">6.8.0-51-generic</span>, <span class="mono">x86_64</span>) · Virt: <span class="mono">kvm</span> · User: <span class="mono">ubuntu</span> (<span class="mono">root=true</span>) · Mode: <span class="mono">standard</span>
+      </p>
+    </div>
+    <span class="badge badge-med">Needs Manual Review</span>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">HIGH Findings</div>
+      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
+      <div class="kpi-sub">No active compromise</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">MEDIUM Findings</div>
+      <div class="kpi-val" style="color:var(--chart-3,#b45309)">2</div>
+      <div class="kpi-sub">Hardening review</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">LOW / Hygiene</div>
+      <div class="kpi-val">3</div>
+      <div class="kpi-sub">Baseline notes</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Secrets Opened</div>
+      <div class="kpi-val" style="color:var(--chart-2,#15803d)">0</div>
+      <div class="kpi-sub">Tier-1 guard active</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Scan Runtime</div>
+      <div class="kpi-val">1.4s</div>
+      <div class="kpi-sub">142 procs · 6 ports</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>1. Host &amp; Security Baseline</h2>
+    <table>
+      <thead>
+        <tr><th style="width:26%">Control</th><th style="width:26%">Status</th><th>Assessment</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>AppArmor / SELinux</td><td><span class="badge badge-ok">AppArmor enabled</span></td><td>Kernel MAC active; SELinux not installed (standard on Ubuntu).</td></tr>
+        <tr><td>Firewall</td><td><span class="badge badge-ok">ufw (active)</span></td><td>Host firewall enabled. Confirm cloud Security Group matches intended ingress.</td></tr>
+        <tr><td>Kernel Hardening</td><td class="mono">ASLR=2 · Taint=0</td><td>Full ASLR enabled; zero out-of-tree or force-loaded kernel modules.</td></tr>
+        <tr><td>Accounts &amp; PAM</td><td class="mono">UID0=[root] · 3 shells</td><td>No rogue UID-0 accounts; zero non-standard PAM modules or <span class="mono">/etc/ld.so.preload</span> entries.</td></tr>
+        <tr><td>SSH Daemon</td><td><span class="badge badge-med">PermitRootLogin yes</span></td><td>Direct root SSH enabled in <span class="mono">sshd_config</span>; 2 public keys in <span class="mono">authorized_keys</span> (no forced commands).</td></tr>
+        <tr><td>Containers</td><td class="mono">3 running (docker)</td><td>1 container mounts <span class="mono">/var/run/docker.sock</span> (monitoring agent); socket perms <span class="mono">0660</span>.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>2. Suspicious &amp; Notable Findings</h2>
+    <div class="toolbar">
+      <div class="pills" role="group" aria-label="Filter by severity">
+        <button class="pill" type="button" data-sev="all" aria-pressed="true">All (5)</button>
+        <button class="pill" type="button" data-sev="high" aria-pressed="false">HIGH (0)</button>
+        <button class="pill" type="button" data-sev="medium" aria-pressed="false">MEDIUM (2)</button>
+        <button class="pill" type="button" data-sev="low" aria-pressed="false">LOW (3)</button>
+      </div>
+      <input class="search-input" id="finding-search" type="search" placeholder="Filter findings by path or keyword...">
+    </div>
+
+    <div class="finding" data-sev="medium">
+      <div class="finding-head">
+        <span class="badge badge-med">MEDIUM</span>
+        <span class="finding-title">SSH allows direct root login (PermitRootLogin yes)</span>
+        <span class="path-chip">
+          <a class="mono" href="file:///etc/ssh/sshd_config">/etc/ssh/sshd_config</a>
+          <button class="copy-btn" type="button" data-copy="/etc/ssh/sshd_config">Copy path</button>
+        </span>
+      </div>
+      <div class="finding-grid">
+        <div class="finding-k">Evidence</div>
+        <div class="finding-v mono">PermitRootLogin yes (Port 22)</div>
+        <div class="finding-k">Assessment</div>
+        <div class="finding-v"><strong>Hardening gap, not active compromise.</strong> Recommend setting <span class="mono">PermitRootLogin no</span> (or <span class="mono">prohibit-password</span>) after verifying non-root sudo access.</div>
+      </div>
+    </div>
+
+    <div class="finding" data-sev="medium">
+      <div class="finding-head">
+        <span class="badge badge-med">MEDIUM</span>
+        <span class="finding-title">Container mounts sensitive host path: /var/run/docker.sock</span>
+        <span class="path-chip">
+          <span class="mono">docker:cadvisor</span>
+          <button class="copy-btn" type="button" data-copy="/var/run/docker.sock">Copy path</button>
+        </span>
+      </div>
+      <div class="finding-grid">
+        <div class="finding-k">Evidence</div>
+        <div class="finding-v mono">image=gcr.io/cadvisor/cadvisor:v0.49.1 · bind=/var/run/docker.sock:/var/run/docker.sock:ro</div>
+        <div class="finding-k">Assessment</div>
+        <div class="finding-v"><strong>Likely benign observability agent.</strong> Verify the container is expected and consider using a read-only Docker socket proxy to limit host-escape blast radius.</div>
+      </div>
+    </div>
+
+    <details id="low-details" style="margin-top:12px">
+      <summary>Low-Priority &amp; Hygiene Notes (3 — click to expand)</summary>
+      <ul class="low-list">
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>SSH password authentication enabled</strong> — <span class="path-chip"><a class="mono" href="file:///etc/ssh/sshd_config.d/50-cloud-init.conf">/etc/ssh/sshd_config.d/50-cloud-init.conf</a> <button class="copy-btn" type="button" data-copy="/etc/ssh/sshd_config.d/50-cloud-init.conf">Copy path</button></span>. Disable <span class="mono">PasswordAuthentication</span> once SSH keys are confirmed.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>Cloud-init passwordless sudo</strong> — <span class="path-chip"><a class="mono" href="file:///etc/sudoers.d/90-cloud-init-users">/etc/sudoers.d/90-cloud-init-users</a> <button class="copy-btn" type="button" data-copy="/etc/sudoers.d/90-cloud-init-users">Copy path</button></span>. Standard VPS provider default for <span class="mono">ubuntu</span>.</li>
+        <li class="low-item" data-sev="low"><span class="badge badge-low">LOW</span> <strong>PostgreSQL bound to 0.0.0.0:5432</strong> — <span class="mono">postgres</span> (pid 912). Confirm firewall/Security Group restricts 5432 to private VPC subnets or bind to <span class="mono">127.0.0.1</span>.</li>
+      </ul>
+    </details>
+    <p class="empty-note" id="empty-note">No findings match the current filter.</p>
+  </div>
+
+  <div class="section">
+    <h2>3. Timeline &amp; Recent Context (Last 14 Days)</h2>
+    <table>
+      <tbody>
+        <tr><td style="width:28%"><strong>Suspected Compromise Time</strong></td><td>None identified</td></tr>
+        <tr><td><strong>Persistence &amp; Auth Changes (14d)</strong></td><td>0 new systemd units, 0 cron edits, 0 recent <span class="mono">authorized_keys</span> changes</td></tr>
+        <tr><td><strong>Live Processes &amp; Kernel</strong></td><td>142 processes inspected (0 <span class="mono">memfd</span>, 0 fake kernel threads, 0 risky <span class="mono">/tmp</span> maps) · 58 kernel modules clean</td></tr>
+        <tr><td><strong>Staging &amp; Webroots</strong></td><td>64 temp files checked, 210 webroot files checked (0 webshells, 0 stray ELF binaries)</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+<script>
+(() => {
+  const pills = Array.from(document.querySelectorAll('.pill[data-sev]'));
+  const search = document.getElementById('finding-search');
+  const cards = Array.from(document.querySelectorAll('.finding[data-sev]'));
+  const lowItems = Array.from(document.querySelectorAll('.low-item[data-sev]'));
+  const lowDetails = document.getElementById('low-details');
+  const emptyNote = document.getElementById('empty-note');
+  let activeSev = 'all';
+
+  function applyFilter() {
+    const q = (search.value || '').trim().toLowerCase();
+    let visible = 0;
+    for (const el of cards) {
+      const ok = (activeSev === 'all' || el.dataset.sev === activeSev) && (!q || el.textContent.toLowerCase().includes(q));
+      el.classList.toggle('hidden', !ok);
+      if (ok) visible++;
+    }
+    let lowVisible = 0;
+    for (const el of lowItems) {
+      const ok = (activeSev === 'all' || activeSev === 'low') && (!q || el.textContent.toLowerCase().includes(q));
+      el.classList.toggle('hidden', !ok);
+      if (ok) lowVisible++;
+    }
+    lowDetails.classList.toggle('hidden', lowVisible === 0);
+    if ((activeSev === 'low' || q) && lowVisible > 0) lowDetails.open = true;
+    visible += lowVisible;
+    emptyNote.style.display = visible === 0 ? 'block' : 'none';
+  }
+
+  for (const p of pills) {
+    p.addEventListener('click', () => {
+      activeSev = p.dataset.sev;
+      for (const b of pills) b.setAttribute('aria-pressed', String(b === p));
+      applyFilter();
+    });
+  }
+  search.addEventListener('input', applyFilter);
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.copy-btn[data-copy]');
+    if (!btn) return;
+    const text = btn.dataset.copy;
+    const done = () => {
+      const orig = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  });
+
+  function fallbackCopy(text, cb) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    cb();
+  }
+})();
+</script>
+</body>
+</html>

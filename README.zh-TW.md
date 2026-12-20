@@ -1,0 +1,95 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark.svg" alt="Linux Security Scan Skill" height="56">
+  </picture>
+</p>
+
+<p align="center">
+  唯讀、零機密外洩的 Linux 伺服器與雲端 VPS 資安健檢技能，專注偵測 SSH 後門、挖礦木馬、核心 Rootkit、Webshell 與容器逃逸風險。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · 繁體中文
+</p>
+
+---
+
+一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.0.0`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位與容器逃逸檢查。
+
+> 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
+
+## 為什麼採用「腳本 + AI Skill」架構？
+
+伺服器資安初篩大多為確定性檢查，透過零外部依賴的 Python 3.8+ 標準函式庫腳本先完成資料收集與風險排序，再交由 AI 進行判讀：
+
+- **程式碼層級保護機密** — 透過硬性檔案存取守門員（`_guard()`）禁止開啟 `/etc/shadow`、`/proc/*/environ`、SSH/TLS/K8s 私鑰與 `.env` 檔案，略過 systemd `Environment=` 值與 Docker `Config.Env`，並在輸出進入 LLM 上下文前進行多層遮罩。
+- **快速執行、節省 Token** — 約 1–2 秒即可完成 `/proc`、Socket、持久化目錄、核心模組、暫存區與容器掃描，只輸出按嚴重度（`HIGH` / `MEDIUM` / `LOW`）排序的異常項目。
+- **讓 AI 專注資安判讀** — 區分雲端映像檔預設值（如 `90-cloud-init-users`）、監控容器與套件更新後的 `(deleted)` 行程，和真正的挖礦程式、Rootkit 或 SSH 後門。
+
+## 零機密外洩隱私架構
+
+[`scripts/scan.py`](./scripts/scan.py) 內所有檔案讀取皆受 `tests/test_scan.py` 中的 **AST 原始碼稽核測試（`TestSourceAudit`）** 約束，僅允許透過四個受保護讀取函式（`safe_read_head`、`safe_read_text`、`safe_read_bytes`、`safe_sha256`）進行：
+
+1. **Tier 1 — 機密儲存區（絕對不開啟，含符號連結與大小寫解析）**
+   `is_sensitive_path()` 會先解析 symlink 並阻擋 `/etc/shadow*`、`/etc/gshadow*`、`/etc/security/opasswd`、`/proc/*/environ`、`/proc/*/mem`、`/proc/kcore`、`/etc/ssh/ssh_host_*_key`、`/etc/ssl/private`、`/etc/pki/tls/private`、`/etc/letsencrypt/{live,archive}`、`/etc/wireguard`、`/etc/openvpn`、`/etc/ipsec.secrets`、`/etc/kubernetes/pki`、`/etc/kubernetes/*.conf`、`/var/run/secrets`、`/run/secrets`、`/var/lib/docker/swarm`、`/var/lib/etcd`、`~/.ssh/*`（僅 `authorized_keys`/`authorized_keys2` 允許以 Tier 2 擷取公鑰指紋與選項）、`~/.aws`、`~/.kube`、`~/.gnupg`、`~/.docker`、`~/.azure`、各類雲端 CLI 設定目錄、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.pgpass`、`.my.cnf`、`wp-config.php`、`.htpasswd`、`*secret*`、`*credentials*`、`*.pem`、`*.key`、`*.p12`、`*.kdbx`。
+2. **Tier 2 — 混合組態檔（記憶體結構化解析 + 遮罩）**
+   `sshd_config`、`authorized_keys`（僅輸出公鑰類型、指紋前綴與 `command=`/`environment=` 選項；若偵測到私鑰標頭立即中止）、systemd 單元（`Environment=` 僅取變數名稱）、cron、sudoers、shell rc/history、`/proc/<pid>/cmdline`、Webshell 片段、Git 與 AI Agent/MCP 設定均於記憶體解析並通過多層 `redact()` 遮罩。
+3. **`--strict-privacy` 極致隱私模式**
+   完全跳過所有 Tier-2 文字/歷史/命令列/`authorized_keys` 讀取，僅憑檔案系統中繼資料、ELF 標頭、`/proc` 連結與 maps、`/proc/modules` 及 Socket 狀態完成掃描。
+4. **絕不執行洩漏機密的子指令**
+   絕不呼叫 `env`、`printenv`、`ps eww` 或未過濾的 `docker inspect`（查詢容器時強制使用不含 `.Config.Env` 的 `--format` 模板），且所有子行程皆綁定 `stdin=/dev/null`。
+
+## 掃描涵蓋項目
+
+| 檢查區塊 | 稽核內容 |
+| :--- | :--- |
+| **0. 基線、核心、SSH 與帳號** | 發行版/核心/虛擬化與容器偵測、SELinux/AppArmor、`sysctl` 強化（ASLR、`kptr_restrict`、`dmesg_restrict`、`ptrace_scope`）、防火牆（`ufw`/`firewalld`/`nftables`/`iptables`）、`sshd_config`、`authorized_keys`（權限、近期異動、`command=` 強制指令）、`/etc/passwd` 異常 UID 0 與低 UID 登入帳號、`/etc/sudoers*`、`/etc/pam.d/*`（`pam_exec.so` 與非標準 `.so`）、`/etc/hosts` 網域劫持 |
+| **1. 持久化機制** | `/etc/ld.so.preload` 與 `/etc/ld.so.conf.d/*`、systemd `.service`/`.timer`（`LD_PRELOAD` 注入、風險 `ExecStart`、直譯腳本內容檢查、root 可寫入目標、未封裝 systemd generator）、cron 與使用者 crontab、`rc.local`、`/etc/udev/rules.d/*`（`RUN+=`）、`/etc/update-motd.d/*`、網路 dispatcher hooks、shell rc 檔、`$PATH` 保護指令劫持、Python `site-packages/*.pth` 啟動鉤子 |
+| **2. 核心模組與二進位完整性** | `/proc/modules` 與核心 taint 旗標（`F`/`O`/`E`）、已知 LKM Rootkit 名稱（`diamorphine`、`reptile`、`suterusu`、`bdvl` 等）、暫存區與 GTFOBins 危險 SUID/SGID 二進位檔、高風險 Linux Capabilities（`getcap`）、選配 `--deep` 系統套件雜湊校驗（`dpkg -V`、`rpm -Va`、`apk audit`） |
+| **3. 暫存區植入物與 Webshell** | 深度掃描 `/tmp`、`/var/tmp`、`/dev/shm`、`/run/shm`、`/var/lock` 中的 ELF 執行檔、隱藏目錄、已知挖礦/殭屍網路檔名（`xmrig`、`kdevtmpfsi`、`kinsing`）與暫存外洩檔（僅看中繼資料）；掃描常見 Webroot（`/var/www`、`/srv/www`、`/usr/share/nginx/html`）中的 Webshell 特徵、上傳目錄可執行腳本與異常 ELF 檔 |
+| **4. 執行中行程與網路監聽** | 即時 `/proc` 稽核：無檔案 `memfd_create` 執行、偽裝核心執行緒（`[kworker/...]` 卻有實體 exe）、已刪除但仍在執行的風險二進位檔、`/proc/<pid>/maps` 從 `/tmp`/`/dev/shm` 載入的 `.so`、挖礦與反向 Shell 命令列；透過 `ss`（含純 Python `/proc/net/tcp` 備援）檢查全介面暴露高風險埠（Docker `2375`、Redis `6379`、MongoDB `27017`、Memcached `11211`、Kubelet `10250`、etcd `2379`）、不可信監聽程式與對外礦池連線 |
+| **5. 容器與開發工具鏈** | Docker/Podman socket 權限（`0666`）、`/etc/docker/daemon.json` 未加密 TCP 監聽、執行中容器（`--privileged`、掛載 `/` 或 `docker.sock`、`--pid=host --net=host`、挖礦映像檔 — 絕不讀取 `Config.Env`）、容器內部 `CAP_SYS_ADMIN`/socket 逃逸檢測、shell history（含 `/dev/null` 反鑑識符號連結）、Git hooks 與 AI Agent/MCP 設定 |
+| **6. 時間軸與 `--diff` 基線比對** | 近期（預設 14 天）持久化與認證異動、偵測 `HIGH` 異常時自動展開 `±30m` 時間軸、`--around` / `--file` 指定時間軸，以及唯讀 `--diff <baseline.json>` 飄移比對 |
+
+## 手動執行方式
+
+```bash
+# 標準掃描（建議搭配 sudo 以取得完整的 /root、/proc/<pid>/exe 與防火牆資訊）
+python3 scripts/scan.py
+sudo python3 scripts/scan.py
+
+# 極致隱私模式（僅檢查中繼資料、ELF 標頭、/proc 連結、核心模組與 Socket）
+python3 scripts/scan.py --strict-privacy
+
+# 深度模式：執行系統套件二進位雜湊校驗（dpkg -V / rpm -Va / apk audit）
+sudo python3 scripts/scan.py --deep
+
+# 輸出結構化 JSON（可保存作為 --diff 基線快照）
+python3 scripts/scan.py --format json > baseline.json
+
+# 與先前基線快照進行唯讀差異比對
+python3 scripts/scan.py --diff baseline.json
+
+# 顯示全部 LOW 項目並擴大近期異動視窗
+python3 scripts/scan.py --verbose --since-days 30
+
+# 針對特定時間點或可疑檔案建立 ±30 分鐘時間軸
+python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
+python3 scripts/scan.py --file /tmp/suspicious
+
+# 執行單元測試與 AST 隱私稽核
+python3 -m unittest discover -s tests -v
+```
+
+## 全域安裝技能
+
+適用於所有支援 `SKILL.md` 規範的 AI 客戶端，將本專案符號連結至全域 skills 目錄即可：
+
+```bash
+# 共用 agent skills 目錄
+ln -s ~/SourceCodes/linux-security-scan-skill ~/.agents/skills/linux-security-scan
+
+# Antigravity
+ln -s ~/SourceCodes/linux-security-scan-skill ~/.gemini/config/skills/linux-security-scan
+```

@@ -1,0 +1,265 @@
+---
+name: linux-security-scan
+description: >-
+  Run a read-only, secret-safe Linux Server & Cloud VPS security audit across
+  Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts to
+  detect SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT),
+  systemd/cron/udev/ld.so.preload persistence, LKM rootkits, fileless memfd
+  execution, webshells, risky SUID/capabilities, exposed database/Docker ports,
+  and container escapes. Use when the user asks to audit Linux server security,
+  check a VPS for malware/rootkits/miners, or investigate a suspected intrusion.
+---
+
+# Linux Server & Cloud VPS Security Scan
+
+Perform a strictly **read-only**, **secret-safe**, and **distro-portable**
+security audit using [`scripts/scan.py`](./scripts/scan.py), then apply Linux
+incident-response judgment to deliver a structured report following the **Scan
+Report Template** below.
+
+## Non-Negotiable Rules
+
+1. **Read-only throughout**: Do NOT modify, create, chmod, or delete any file,
+   stop/disable any systemd service, edit `sshd_config`/`authorized_keys`, kill
+   any process, or stop any container until the user explicitly confirms.
+2. **Never read user or host secrets (Zero-Secret-Leak Policy)**:
+   - **Tier 1 — Credential stores (NEVER open)**: Never call `read_file`, `cat`,
+     `head`, `grep`, `strings`, or `less` on secret paths:
+     `/etc/shadow*`, `/etc/gshadow*`, `/etc/security/opasswd`,
+     `/proc/*/environ`, `/proc/*/mem`, `/proc/kcore`,
+     `/etc/ssh/ssh_host_*_key` (private host keys),
+     `/etc/ssl/private`, `/etc/pki/tls/private`, `/etc/letsencrypt/{live,archive}`,
+     `/etc/wireguard`, `/etc/openvpn`, `/etc/ipsec.secrets`,
+     `/etc/kubernetes/pki`, `/etc/kubernetes/*.conf`, `/var/run/secrets`,
+     `/run/secrets`, `/var/lib/docker/swarm`, `/var/lib/etcd`,
+     `~/.ssh/*` (except `authorized_keys`/`authorized_keys2` via `scan.py`),
+     `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker`, `~/.azure`,
+     `~/.config/{gh,gcloud,op,rclone,doctl,fly,stripe,tailscale,sops}`,
+     `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.my.cnf`,
+     `.git-credentials`, `wp-config.php`, `.htpasswd`, `*secret*`,
+     `*credentials*`, `*.pem`, `*.key`, `*.p12`, `*.kdbx`, `kubeconfig`.
+   - **Tier 2 — Mixed configs (delegate ONLY to `scan.py`)**: Never open
+     `~/.ssh/authorized_keys`, `/etc/ssh/sshd_config`, systemd units, cron
+     files, `/etc/sudoers*`, shell rc files, shell history, `/proc/*/cmdline`,
+     or AI agent / MCP configs directly—even if `scan.py` flags a line in them.
+     `scan.py` parses them locally in memory, drops `Environment=` values and
+     Docker `Config.Env`, and redacts free text before printing.
+   - **Never run secret-dumping commands**: Never run `env`, `printenv`, `set`,
+     `export`, `ps eww`, `cat /proc/*/environ`, or raw `docker inspect` /
+     `podman inspect` (which dumps `Config.Env`).
+3. **Run the bundled script first**: Do not recreate deterministic checks with
+   ad-hoc shell commands; let [`scripts/scan.py`](./scripts/scan.py) gather and
+   rank all evidence in one fast pass.
+
+## Optional Host UI Tools (Use When Available)
+
+This skill works over plain SSH/terminal or inside rich AI clients:
+
+- **Live Progress Checklist Tool** (e.g., `update_steps`, `TodoWrite`):
+  Publish a concise 3-step checklist (*Run read-only Linux scan* → *Triage
+  findings & run targeted follow-up* → *Deliver security report*) and update
+  statuses as you advance.
+- **Interactive Choice / Question Card Tool** (e.g., `ask`, `ask_question`,
+  `AskUserQuestion`):
+  - Before scanning, ask only if the user explicitly expressed privacy concerns
+    without choosing `standard` vs. `--strict-privacy`.
+  - **Never block the report behind a prompt**: Deliver the full rendered
+    report (inline HTML visual embed or Markdown report) **before** offering
+    next steps. Do NOT call a blocking choice tool in the same turn that
+    renders the report.
+- **Inline Interactive HTML Visuals (Preferred When Supported)**:
+  When inline interactive HTML rendering is available, prefer rendering the
+  report as an interactive HTML page using
+  [`report-example.html`](./report-example.html) as a styling/layout reference
+  (with severity filter pills, keyword search, and one-click copy-path buttons
+  for sandboxed iframes). Do NOT duplicate the report in Markdown text—write
+  only a 1–2 sentence lead-in plus 2–4 read-only-first next-step options in
+  plain text below the embed.
+
+## Procedure
+
+### 1. Run the Read-Only Linux Triage Script
+
+*(If a live progress checklist tool is available, mark the scan step
+`in_progress` in parallel with running the script.)*
+
+Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` and run with
+Python 3.8+ (stdlib only):
+
+```bash
+SKILL_DIR="<directory containing this SKILL.md>"
+python3 "$SKILL_DIR/scripts/scan.py"
+```
+
+*(Append `--strict-privacy` to skip all Tier-2 text/history/cmdline/authorized_keys
+reads and run strictly on filesystem metadata, ELF headers, `/proc` links,
+kernel modules, and sockets. Append `--deep` to also run OS package checksum
+verification via `dpkg -V` / `rpm -Va` / `apk audit`.)*
+
+What `scan.py` audits on Linux servers & VPS hosts:
+- **0. Baseline, Kernel, Firewall, SSH & Auth**: Distro/kernel/virtualization
+  & container context, SELinux/AppArmor, ASLR/`kptr_restrict`/`dmesg_restrict`/
+  `ptrace_scope`, `ufw`/`firewalld`/`nftables`/`iptables` status, `sshd_config`
+  (`PermitRootLogin`, `PermitEmptyPasswords`, `AuthorizedKeysCommand`,
+  `Subsystem`), `authorized_keys` (public-key fingerprint & `command=`/`environment=`
+  options only—aborts immediately if a private key header appears), `/etc/passwd`
+  extra UID-0 / low-UID login shells, `/etc/sudoers*`, `/etc/pam.d/*`
+  (`pam_exec.so` & non-standard `.so` paths), and `/etc/hosts` domain hijacks.
+- **1. Persistence**: `/etc/ld.so.preload` & `/etc/ld.so.conf.d/*`, systemd
+  units (`.service`/`.timer` across system & user dirs, `Environment=` keys
+  only, `LD_PRELOAD` injection, volatile `ExecStart`, interpreter script
+  inspection, root-writable targets, unpackaged systemd generators), cron &
+  crontabs, `rc.local`, `/etc/udev/rules.d/*` (`RUN+=`), `/etc/update-motd.d/*`,
+  network dispatcher hooks, shell rc files, `$PATH` hijacking / protected
+  command shadowing, and Python `site-packages/*.pth` startup code execution.
+- **2. Kernel Modules (LKM), Privilege & Package Integrity**: `/proc/modules`
+  and kernel taint flags (`F`/`O`/`E`), known LKM rootkit names (`diamorphine`,
+  `reptile`, `suterusu`, `bdvl`, etc.), SUID/SGID binaries in temp paths or
+  GTFOBins-risky SUIDs (`python`, `bash`, `find`, `vim`, `nc`, `docker`, etc.),
+  dangerous Linux file capabilities (`getcap`: `cap_setuid`, `cap_sys_admin`,
+  `cap_dac_override`), plus optional `--deep` `dpkg -V`/`rpm -Va`/`apk audit`.
+- **3. Volatile Staging & Webshells**: Deep bounded scan of `/tmp`, `/var/tmp`,
+  `/dev/shm`, `/run/shm`, `/var/lock` for ELF binaries, hidden dirs, known
+  miner/botnet filenames (`xmrig`, `kdevtmpfsi`, `kinsing`, `kworkerds`), and
+  staged dumps (metadata only), plus bounded webroot scans (`/var/www`,
+  `/srv/www`, `/usr/share/nginx/html`) for webshell patterns, upload-dir
+  scripts, and stray ELF binaries.
+- **4. Live Processes (`/proc`) & Network Listeners**: Fileless `memfd_create`
+  execution (`/memfd:... (deleted)`), fake kernel threads (`[kworker/...]` with
+  a real `/proc/<pid>/exe`), deleted executables in risky paths, `/proc/<pid>/maps`
+  shared libraries loaded from `/tmp`/`/dev/shm` (detects `LD_PRELOAD` without
+  touching `/proc/*/environ`!), live cryptominer/reverse-shell cmdlines, `ss`
+  (with pure-Python `/proc/net/tcp` fallback) exposed high-risk ports (`2375`
+  Docker TCP, `6379` Redis, `27017` MongoDB, `11211` Memcached, `10250`
+  Kubelet, `2379` etcd), untrusted listeners, and outbound connections to
+  mining pool ports (`3333`, `4444`, `14444`, etc.).
+- **5. Containers & Tooling**: `/var/run/docker.sock` / `podman.sock`
+  world-writable permissions, `/etc/docker/daemon.json` unencrypted TCP,
+  running containers (`--privileged`, `/` or `docker.sock` bind mounts,
+  `--pid=host --net=host`, miner images—queried via explicit safe `--format`
+  excluding `Config.Env`), inside-container `CAP_SYS_ADMIN`/socket escape
+  checks, shell history (incl. `/dev/null` symlink anti-forensics), Git hooks,
+  and AI agent / MCP configs.
+- **6. Timeline & `--diff` Baseline Comparison**: Recent persistence/auth
+  changes, automatic `±30m` timeline around `HIGH` findings, `--around` /
+  `--file` queries, and read-only `--diff <baseline.json>` drift detection.
+
+### 2. Targeted Follow-Up & Linux Server Triage Judgment
+
+- Useful read-only follow-up commands:
+  ```bash
+  python3 "$SKILL_DIR/scripts/scan.py" --deep
+  python3 "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
+  python3 "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
+  python3 "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
+  ```
+- For deeper read-only binary/service triage (never on credential files):
+  `readelf -h /path`, `ldd /path`, `stat /path`, `sha256sum /path`,
+  `dpkg -S /path` or `rpm -qf /path`, `systemctl status <unit> --no-pager`,
+  `journalctl -u ssh --since "24 hours ago" -n 50 --no-pager` (if investigating
+  SSH brute-force or unauthorized logins).
+- Apply Linux Server / Cloud VPS judgment to avoid false alarms:
+  - **Non-root visibility limits**: When `root=false`, `/root/.ssh`,
+    `/etc/sudoers`, other users' `/proc/<pid>/exe`, and `iptables`/`ufw` may be
+    partially unreadable. State this clearly in Confidence and suggest re-running
+    with `sudo` if deeper host verification is required.
+  - **Cloud-init defaults**: Cloud VPS images (AWS, GCP, DigitalOcean, Hetzner)
+    commonly ship `/etc/sudoers.d/90-cloud-init-users` with `NOPASSWD: ALL` and
+    `net.ipv4.ip_forward=1` on Docker/Kubernetes nodes—classify as `LOW` /
+    expected infrastructure rather than active compromise.
+  - **Container hosts**: Privileged or `docker.sock`-mounted containers such as
+    Portainer, Traefik, Watchtower, or node-exporter are common in ops stacks;
+    verify the image provenance and flag as hardening risk rather than active
+    malware unless tied to an unknown image or suspicious command.
+  - **Deleted executables after OS upgrades**: System daemons (`sshd`, `nginx`,
+    `systemd-journald`) often show `/usr/sbin/... (deleted)` after `apt`/`dnf`
+    security updates before restart. Contrast benign `/usr/sbin/... (deleted)`
+    against `/memfd:... (deleted)` or `/tmp/... (deleted)` (which are `HIGH`).
+
+### 3. Deliver the Report (Required Scan Report Template)
+
+Respond in the **same language as the user** (translate headings/labels
+naturally while preserving exact paths, timestamps, PIDs, ports, hashes, and
+clickable `[basename](file:///absolute/path)` links).
+
+If inline HTML is supported, deliver the report inside the HTML page (adapting
+[`report-example.html`](./report-example.html) to actual findings) and do NOT
+duplicate it in Markdown text. Otherwise output this Markdown template:
+
+```markdown
+# Linux Server Security Scan Report
+
+- **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
+- **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. root/non-root visibility>
+- **Environment**: `<hostname>` | `<distro>` | Kernel `<release>` (`<arch>`) | Virt/Container: `<type>` | User: `<user>` (`root=<bool>`)
+- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Credential files opened=`0`
+
+---
+
+## 1. Host & Security Baseline
+
+| Control | Status | Assessment |
+| :--- | :--- | :--- |
+| SELinux / AppArmor | `<status>` | `<OK / Hardening note>` |
+| Firewall (`ufw`/`firewalld`/`nft`) | `<status>` | `<OK / Verify cloud SG>` |
+| SSH (`sshd_config` & `authorized_keys`) | `<summary>` | `<OK / Risk note>` |
+| Accounts (UID 0 & Login Shells) | `<summary>` | `<OK / Risk note>` |
+| Kernel Hardening (ASLR / Taint) | `<summary>` | `<OK / Risk note>` |
+| Containers & Exposed Ports | `<summary>` | `<OK / Risk note>` |
+
+## 2. Suspicious & Notable Findings
+
+### High / Medium Priority
+*(If none: state "None — all inspected services, processes, listeners, kernel modules, staging areas, and containers passed verification.")*
+- **[`<SEVERITY>`] `<Title>`** — [basename](file:///absolute/path)
+  - **Timestamp / PID**: `<YYYY-MM-DD HH:MM:SS or pid=...>`
+  - **Evidence**: `<cmdline / port / ELF arch / SHA-256 / package owner>`
+  - **Triage Assessment**: `<Active threat indicator vs. Misconfiguration/hardening note>`
+
+### Low Priority & Hygiene Notes
+- **[`LOW`] `<Title>`** — [basename](file:///absolute/path) — `<brief explanation>`
+
+## 3. Compromise Timeline & Recent Context
+
+- **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated artifact, or "None identified">`
+- **Recent Activity (Last `<N>` Days)**: `<count>` modified systemd/cron/SSH items, `<count>` processes inspected, `<count>` listeners, `<count>` running containers.
+
+## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
+
+1. **Immediate Containment / Remediation** *(requires your confirmation before any action)*: `<specific actions or "No remediation required.">`
+2. **Credential & Key Rotation**: `<SSH keys, cloud IAM/instance credentials, DB/API tokens if compromised>`
+3. **Hardening Recommendations**: `<e.g., disable PasswordAuthentication, bind Redis/Docker to localhost, enable ufw/nftables, run --deep with sudo>`
+```
+
+### 4. Offer Next Steps (After the Report Is Rendered)
+
+Always render the full Section 3 Scan Report first, then append 2–4 tailored,
+read-only-first next-step options in plain text below the report (never call a
+blocking interactive choice tool in the same turn that renders the report).
+
+### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
+
+Still **read-only until the user explicitly confirms** every mutating step.
+When a scan reveals confirmed `HIGH` active compromise (cryptominer, webshell,
+LKM rootkit, fileless `memfd` implant, or unauthorized SSH backdoor):
+
+1. **Network containment first**: Restrict inbound/outbound traffic at the
+   cloud Security Group / VPS firewall (blocking C2 / mining pool egress while
+   keeping only the admin's management IP over SSH) before deleting artifacts.
+2. **Preserve forensic evidence**: Record flagged binary SHA-256 hashes,
+   `ss -tunp` connections, `/proc/<pid>/maps`, systemd/cron files, and `±30m`
+   timelines before removing files. Take a cloud volume snapshot if available.
+3. **Safe Linux removal order (only after explicit confirmation)**:
+   - Check for immutable flags (`lsattr`) on rogue cron, `/etc/ld.so.preload`,
+     or binaries (`chattr -i` only if attacker locked them).
+   - Disable and stop rogue systemd units (`systemctl disable --now <unit>`)
+     and remove malicious cron / `/etc/ld.so.preload` / udev / SSH
+     `authorized_keys` persistence **before** killing the running PID so a
+     watchdog does not respawn it.
+   - If a **kernel rootkit (LKM)** or **trojanized system binary** (`--deep`
+     checksum failure on `sshd`, `pam_unix.so`, `ps`, `sudo`) is confirmed,
+     treat the host as untrusted: **rebuild from a clean OS image** rather than
+     attempting in-place cleanup.
+4. **Rotate credentials from a separate clean machine**: Rotate all SSH keys,
+   VPS/cloud IAM keys & instance metadata roles, database passwords, TLS
+   private keys, Docker registry tokens, and `.env` application secrets.

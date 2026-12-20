@@ -1,0 +1,116 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark.svg" alt="Linux Security Scan Skill" height="56">
+  </picture>
+</p>
+
+<p align="center">
+  Read-only, secret-safe Linux Server &amp; Cloud VPS security audit skill for detecting SSH backdoors, cryptominers, rootkits, webshells, and container escapes.
+</p>
+
+<p align="center">
+  English · <a href="README.zh-TW.md">繁體中文</a>
+</p>
+
+---
+
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.0.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, and container escapes.
+
+> Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
+
+## Why a Script + Skill?
+
+Most steps in Linux server incident triage are deterministic. Running them in a zero-dependency Python 3.8+ standard-library script before handing structured findings to the AI agent:
+
+- **Protects host & user secrets in code** — enforces a hard file-access gate (`_guard()`) so `/etc/shadow`, `/proc/*/environ`, SSH/TLS/K8s private keys, and `.env` files are never opened, drops systemd `Environment=` values and Docker `Config.Env`, and scrubs free text before stdout reaches the LLM context.
+- **Runs fast & saves tokens** — inspects `/proc`, sockets, persistence directories, kernel modules, staging areas, and containers in ~1–2s, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of megabytes of raw logs.
+- **Lets the AI focus on judgment** — separating expected cloud-init defaults, observability containers, and post-update deleted daemon binaries from genuine cryptominers, rootkits, or unauthorized SSH backdoors.
+
+## Zero-Secret-Leak Privacy Architecture
+
+All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-audited test (`TestSourceAudit`) to pass exclusively through four guarded readers (`safe_read_head`, `safe_read_text`, `safe_read_bytes`, `safe_sha256`):
+
+1. **Tier 1 — Credential Stores (Never Opened, Symlink- & Case-Fold-Aware)**
+   `is_sensitive_path()` resolves symlinks first and blocks `open()` on `/etc/shadow*`, `/etc/gshadow*`, `/etc/security/opasswd`, `/proc/*/environ`, `/proc/*/mem`, `/proc/kcore`, `/etc/ssh/ssh_host_*_key`, `/etc/ssl/private`, `/etc/pki/tls/private`, `/etc/letsencrypt/{live,archive}`, `/etc/wireguard`, `/etc/openvpn`, `/etc/ipsec.secrets`, `/etc/kubernetes/pki`, `/etc/kubernetes/*.conf`, `/var/run/secrets`, `/run/secrets`, `/var/lib/docker/swarm`, `/var/lib/etcd`, `~/.ssh/*` (except `authorized_keys`/`authorized_keys2` public metadata via Tier 2), `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker`, `~/.azure`, cloud CLI config dirs, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.my.cnf`, `wp-config.php`, `.htpasswd`, `*secret*`, `*credentials*`, `*.pem`, `*.key`, `*.p12`, and `*.kdbx`.
+2. **Tier 2 — Mixed Configs (In-Memory Structural Parse + Redaction)**
+   `sshd_config`, `authorized_keys` (public-key fingerprint prefix + `command=`/`environment=` options only; aborts immediately if a private key header appears), systemd units (`Environment=` key names only), cron files, sudoers, shell rc/history, `/proc/<pid>/cmdline`, webshell snippets, Git config, and AI agent/MCP configs are parsed locally in memory and scrubbed with multi-layer `redact()`.
+3. **`--strict-privacy` Mode**
+   Skips all Tier-2 text/history/cmdline/`authorized_keys` reads entirely, running purely on filesystem metadata, ELF headers, `/proc` links & maps, `/proc/modules`, and socket tables.
+4. **No Secret-Dumping Subprocesses or Prompts**
+   Never runs `env`, `printenv`, `ps eww`, or raw `docker inspect` (uses an explicit safe `--format` Go template excluding `.Config.Env`), and binds `stdin=/dev/null` on every subprocess.
+
+## Scan Coverage
+
+| Check | What Is Audited |
+| :--- | :--- |
+| **0. Baseline, Kernel, SSH & Auth** | Distro/kernel/virtualization & container context, SELinux/AppArmor, sysctl hardening (`ASLR`, `kptr_restrict`, `dmesg_restrict`, `ptrace_scope`, `ip_forward`), firewall (`ufw`/`firewalld`/`nftables`/`iptables`), `sshd_config` (`PermitRootLogin`, `PasswordAuthentication`, `PermitEmptyPasswords`, `AuthorizedKeysCommand`, `Subsystem`), `authorized_keys` (permissions, recent changes, `command=`/`environment=` options), `/etc/passwd` extra UID-0 & low-UID login shells, `/etc/sudoers*`, `/etc/pam.d/*` (`pam_exec.so` & non-standard `.so`), `/etc/hosts` domain hijacks |
+| **1. Persistence** | `/etc/ld.so.preload` & `/etc/ld.so.conf.d/*`, systemd `.service`/`.timer` units (`Environment=` keys only, `LD_PRELOAD` injection, risky `ExecStart`, interpreter script audit, root-writable targets, unpackaged generators), cron & crontabs, `rc.local`, `/etc/udev/rules.d/*` (`RUN+=`), `/etc/update-motd.d/*`, network dispatcher hooks, shell rc files, `$PATH` shadowing of protected commands, Python `site-packages/*.pth` startup hooks |
+| **2. Kernel & Binary Integrity** | `/proc/modules` & kernel taint bitmask (`F`/`O`/`E`), known LKM rootkits (`diamorphine`, `reptile`, `suterusu`, `bdvl`, etc.), SUID/SGID binaries in temp dirs & GTFOBins-risky SUID binaries (`python`, `bash`, `find`, `vim`, `nc`, `docker`), dangerous Linux file capabilities (`getcap`), optional `--deep` OS package checksum verification (`dpkg -V`, `rpm -Va`, `apk audit`) |
+| **3. Staging & Webshells** | Bounded deep scan of `/tmp`, `/var/tmp`, `/dev/shm`, `/run/shm`, `/var/lock` for ELF binaries, hidden dirs, known miner/botnet artifacts (`xmrig`, `kdevtmpfsi`, `kinsing`, `kworkerds`), and staged dumps (metadata only), plus bounded webroot scans (`/var/www`, `/srv/www`, `/usr/share/nginx/html`) for webshells, upload-dir scripts, and stray ELF binaries |
+| **4. Processes & Network** | Live `/proc` audit: fileless `memfd_create` execution, fake kernel threads (`[kworker/...]` with a user-space exe), unlinked/deleted binaries in risky paths, `/proc/<pid>/maps` volatile shared libraries, live cryptominer/reverse-shell cmdlines; `ss` (with pure-Python `/proc/net/tcp` fallback) exposed risky ports (`2375` Docker TCP, `6379` Redis, `27017` MongoDB, `11211` Memcached, `10250` Kubelet, `2379` etcd), untrusted listeners, and outbound connections to mining pool ports |
+| **5. Containers & Tooling** | Docker/Podman socket permissions (`0666`), `/etc/docker/daemon.json` unencrypted TCP, running container audit (`--privileged`, `/` or `docker.sock` bind mounts, `--pid=host --net=host`, miner images — never reading `Config.Env`), inside-container `CAP_SYS_ADMIN`/socket escape checks, shell history (incl. `/dev/null` symlink anti-forensics), Git hooks, AI agent/MCP configs |
+| **6. Timeline & `--diff`** | Recent (14-day) persistence & auth modifications, automatic `±30m` timeline on `HIGH` findings, `--around` / `--file` targeted timelines, and read-only `--diff <baseline.json>` drift detection |
+
+## Directory Structure
+
+```text
+linux-security-scan-skill/
+├── .github/
+│   └── workflows/
+│       └── ci.yml            # Linux CI workflow (unit tests, AST audit, smoke checks)
+├── assets/
+│   ├── wordmark.svg          # Light-mode wordmark
+│   └── wordmark-dark.svg     # Dark-mode wordmark
+├── SKILL.md                  # AI Skill instructions, report template, IR guide & zero-secret rules
+├── report-example.html       # Anonymized inline HTML report layout example
+├── scripts/
+│   └── scan.py               # Read-only Linux server triage script (Python 3.8+ stdlib only)
+├── tests/
+│   └── test_scan.py          # Unit tests & AST file-access privacy audit
+├── LICENSE                   # MIT License
+├── README.md                 # English documentation
+└── README.zh-TW.md           # Traditional Chinese documentation
+```
+
+## Manual Usage
+
+```bash
+# Standard compact scan (run with sudo for full /root, /proc/<pid>/exe, and firewall visibility)
+python3 scripts/scan.py
+sudo python3 scripts/scan.py
+
+# Maximum privacy mode (metadata, ELF headers, /proc links, kernel modules & sockets only)
+python3 scripts/scan.py --strict-privacy
+
+# Deep mode: verify OS package binary checksums (dpkg -V / rpm -Va / apk audit)
+sudo python3 scripts/scan.py --deep
+
+# Structured JSON output (also usable as a baseline snapshot for --diff)
+python3 scripts/scan.py --format json > baseline.json
+
+# Read-only drift comparison against a previous baseline snapshot
+python3 scripts/scan.py --diff baseline.json
+
+# Include all LOW findings in text output / widen recent window
+python3 scripts/scan.py --verbose --since-days 30
+
+# Targeted ±30m timeline around a timestamp or suspicious file
+python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
+python3 scripts/scan.py --file /tmp/suspicious
+
+# Run unit tests & AST privacy audit
+python3 -m unittest discover -s tests -v
+```
+
+## Global Installation
+
+Works in any AI client that supports the `SKILL.md` convention. Symlink this repository into your client's global skills directory:
+
+```bash
+# Shared agent skills directory
+ln -s ~/SourceCodes/linux-security-scan-skill ~/.agents/skills/linux-security-scan
+
+# Antigravity
+ln -s ~/SourceCodes/linux-security-scan-skill ~/.gemini/config/skills/linux-security-scan
+```
