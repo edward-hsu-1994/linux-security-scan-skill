@@ -20,6 +20,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_PATH = ROOT / "scripts" / "scan.py"
+PACKAGES_PATH = ROOT / "scripts" / "packages.py"
 spec = importlib.util.spec_from_file_location("scan", SCAN_PATH)
 scan = importlib.util.module_from_spec(spec)
 sys.modules["scan"] = scan
@@ -93,7 +94,32 @@ class TestPrivacyGuard(unittest.TestCase):
             self.assertIsNone(scan.safe_read_head(secret_file))
             self.assertIsNone(scan.safe_read_bytes(secret_file))
             self.assertIsNone(scan.safe_sha256(secret_file))
+            self.assertIsNone(scan.safe_read_go_buildinfo(secret_file))
             self.assertEqual(scan.sniff_kind(secret_file), "blocked")
+
+    def test_composer_lock_allowed_but_auth_and_symlinks_blocked(self):
+        for rel_dir in (".composer", ".config/composer"):
+            cdir = self.home / rel_dir
+            cdir.mkdir(parents=True, exist_ok=True)
+            auth = cdir / "auth.json"
+            auth.write_text('{"github-oauth":{"github.com":"' + FAKE_GH + '"}}')
+            other = cdir / "bearer.json"
+            other.write_text("SECRET")
+            lock = cdir / "composer.lock"
+            lock.write_text('{"packages":[]}')
+
+            self.assertTrue(scan.is_sensitive_path(cdir, home=self.home))
+            self.assertTrue(scan.is_sensitive_path(auth, home=self.home))
+            self.assertTrue(scan.is_sensitive_path(other, home=self.home))
+            self.assertFalse(scan.is_sensitive_path(lock, home=self.home))
+            self.assertEqual(scan.safe_load_json(lock, allow_in_strict=True), {"packages": []})
+
+            # Symlink disguised as composer.lock pointing to auth.json MUST be blocked
+            lock.unlink()
+            lock.symlink_to(auth)
+            self.assertTrue(scan.is_sensitive_path(lock, home=self.home))
+            with mock.patch("builtins.open", side_effect=AssertionError("open() must not be called")):
+                self.assertIsNone(scan.safe_load_json(lock, allow_in_strict=True))
 
     def test_strict_privacy_skips_tier2(self):
         f = self.home / "unit.service"
@@ -119,9 +145,9 @@ class TestPrivacyGuard(unittest.TestCase):
 
 
 class TestSourceAudit(unittest.TestCase):
-    """AST audit guaranteeing all file reads pass through the 4 guarded readers."""
+    """AST audit guaranteeing file-read guards, offline default scan.py, and read-only packages.py."""
 
-    ALLOWED = {"safe_read_head", "safe_read_text", "safe_read_bytes", "safe_sha256"}
+    ALLOWED = {"safe_read_head", "safe_read_text", "safe_read_bytes", "safe_sha256", "safe_read_go_buildinfo"}
 
     def test_only_guard_functions_open_files(self):
         tree = ast.parse(SCAN_PATH.read_text(encoding="utf-8"))
@@ -153,15 +179,106 @@ class TestSourceAudit(unittest.TestCase):
         visit(tree, [])
         self.assertEqual(violations, [], "Unguarded file access:\n" + "\n".join(violations))
 
-    def test_no_secret_dumping_commands_in_source(self):
-        src = SCAN_PATH.read_text(encoding="utf-8")
-        for forbidden in (
-            '"printenv"', "'printenv'",
-            '"eww"', "'eww'",
-            ".Config.Env",
-            '"/proc/{pid}/environ"', 'f"{pdir}/environ"',
-        ):
-            self.assertNotIn(forbidden, src, f"Forbidden secret-dumping pattern found: {forbidden}")
+    def test_scan_py_has_zero_network_client_imports_or_sockets(self):
+        tree = ast.parse(SCAN_PATH.read_text(encoding="utf-8"))
+        forbidden_imports = {"urllib.request", "http", "http.client", "ssl", "ftplib", "smtplib"}
+        violations = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in forbidden_imports or alias.name.startswith("http."):
+                        violations.append(f"import {alias.name} at line {node.lineno}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                for alias in node.names:
+                    full = f"{mod}.{alias.name}" if mod else alias.name
+                    if mod in forbidden_imports or full in forbidden_imports:
+                        violations.append(f"from {mod} import {alias.name} at line {node.lineno}")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Name) and fn.id == "urlopen":
+                    violations.append(f"urlopen() at line {node.lineno}")
+                elif isinstance(fn, ast.Attribute):
+                    mod = fn.value.id if isinstance(fn.value, ast.Name) else ""
+                    if fn.attr == "urlopen" or (mod == "socket" and fn.attr in ("socket", "create_connection")):
+                        violations.append(f"{mod}.{fn.attr}() at line {node.lineno}")
+
+        self.assertEqual(violations, [], "Network client usage in offline scan.py:\n" + "\n".join(violations))
+
+    def test_packages_py_zero_direct_file_opens_and_single_https_gateway(self):
+        tree = ast.parse(PACKAGES_PATH.read_text(encoding="utf-8"))
+        file_violations = []
+        net_violations = []
+
+        def visit(node, func_stack):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func_stack = func_stack + [node.name]
+            if isinstance(node, ast.Call):
+                fn = node.func
+                cur_fn = func_stack[-1] if func_stack else "<module>"
+                if isinstance(fn, ast.Name):
+                    if fn.id == "open":
+                        file_violations.append(f"open() at line {node.lineno} in {cur_fn}")
+                    elif fn.id == "urlopen":
+                        net_violations.append(f"urlopen() at line {node.lineno} in {cur_fn}")
+                elif isinstance(fn, ast.Attribute):
+                    mod = fn.value.id if isinstance(fn.value, ast.Name) else None
+                    if fn.attr in ("read_text", "read_bytes", "read_file", "readfp"):
+                        file_violations.append(f"{fn.attr}() at line {node.lineno} in {cur_fn}")
+                    elif fn.attr == "connect" and mod == "sqlite3":
+                        file_violations.append(f"sqlite3.connect() at line {node.lineno} in {cur_fn}")
+                    elif fn.attr == "ZipFile" and mod == "zipfile":
+                        file_violations.append(f"zipfile.ZipFile() at line {node.lineno} in {cur_fn}")
+                    elif fn.attr == "urlopen":
+                        net_violations.append(f"{mod or ''}.urlopen() at line {node.lineno} in {cur_fn}")
+                    elif fn.attr == "open":
+                        if mod in ("os", "io", "pathlib", "Path"):
+                            file_violations.append(f"{mod}.open() at line {node.lineno} in {cur_fn}")
+                        elif cur_fn != "_https_request" or mod != "opener":
+                            net_violations.append(f"{mod or '<expr>'}.open() outside _https_request at line {node.lineno} in {cur_fn}")
+            for child in ast.iter_child_nodes(node):
+                visit(child, func_stack)
+
+        visit(tree, [])
+        self.assertEqual(file_violations, [], "Direct file open in packages.py:\n" + "\n".join(file_violations))
+        self.assertEqual(net_violations, [], "Bypassed _https_request gateway in packages.py:\n" + "\n".join(net_violations))
+
+    def test_no_secret_dumping_or_mutating_commands_in_source(self):
+        for path in (SCAN_PATH, PACKAGES_PATH):
+            src = path.read_text(encoding="utf-8")
+            for forbidden in (
+                '"printenv"', "'printenv'",
+                '"eww"', "'eww'",
+                ".Config.Env",
+                '"/proc/{pid}/environ"', 'f"{pdir}/environ"',
+            ):
+                self.assertNotIn(forbidden, src, f"Forbidden secret-dumping pattern in {path.name}: {forbidden}")
+
+        # AST audit of all command lists passed to run_cmd / run_user_cmd in packages.py
+        tree = ast.parse(PACKAGES_PATH.read_text(encoding="utf-8"))
+        forbidden_subcmds = {
+            "update", "install", "uninstall", "remove", "purge", "autoremove",
+            "makecache", "selfupdate", "dist-upgrade", "full-upgrade",
+            "-Sy", "-Syu", "-Syy", "-Syyu", "--refresh",
+        }
+        cmd_violations = []
+
+        def _extract_strs(node):
+            return [c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in ("run_cmd", "run_user_cmd") and node.args:
+                    tokens = _extract_strs(node.args[0])
+                    bad = [t for t in tokens if t in forbidden_subcmds]
+                    if bad:
+                        cmd_violations.append(f"Mutating token(s) {bad} at line {node.lineno}: {tokens}")
+                    if "upgrade" in tokens:
+                        if not ("-s" in tokens and any("NoLocking=true" in t for t in tokens)):
+                            cmd_violations.append(f"Unsimulated 'upgrade' at line {node.lineno}: {tokens}")
+
+        self.assertEqual(cmd_violations, [], "Mutating package command in packages.py:\n" + "\n".join(cmd_violations))
 
 
 class TestRedactor(unittest.TestCase):
@@ -176,6 +293,15 @@ class TestRedactor(unittest.TestCase):
         for secret in (FAKE_OPENAI, FAKE_GH, FAKE_AWS, "SuperSecret99", "abc123456789", "mypass123", FAKE_GENERIC):
             self.assertNotIn(secret, out)
         self.assertIn(sha, out)
+
+    def test_preserves_mixed_case_go_module_paths_while_redacting_embedded_secrets(self):
+        mod1 = "github.com/GoogleCloudPlatform/docker-credential-gcr/v2"
+        mod2 = "github.com/Azure/azure-sdk-for-go/sdk/v2/azidentity"
+        embedded = f"foo/bar/{FAKE_GENERIC}"
+        out = scan.redact(f"pkg={mod1} dep={mod2} leak={embedded}", max_len=500)
+        self.assertIn(mod1, out)
+        self.assertIn(mod2, out)
+        self.assertNotIn(FAKE_GENERIC, out)
 
 
 class TestBaselineAndSSH(unittest.TestCase):

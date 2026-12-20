@@ -6,8 +6,10 @@ description: >-
   detect SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT),
   systemd/cron/udev/ld.so.preload persistence, LKM rootkits, fileless memfd
   execution, webshells, risky SUID/capabilities, exposed database/Docker ports,
-  and container escapes. Use when the user asks to audit Linux server security,
-  check a VPS for malware/rootkits/miners, or investigate a suspected intrusion.
+  container escapes, and opt-in package CVEs / pending OS security updates /
+  kernel reboot / distro EOL (--packages). Use when the user asks to audit Linux
+  server security, check a VPS for malware/rootkits/miners/CVEs, or investigate
+  a suspected intrusion.
 ---
 
 # Linux Server & Cloud VPS Security Scan
@@ -93,8 +95,12 @@ python3 "$SKILL_DIR/scripts/scan.py"
 
 *(Append `--strict-privacy` to skip all Tier-2 text/history/cmdline/authorized_keys
 reads and run strictly on filesystem metadata, ELF headers, `/proc` links,
-kernel modules, and sockets. Append `--deep` to also run OS package checksum
-verification via `dpkg -V` / `rpm -Va` / `apk audit`.)*
+kernel modules, and sockets. Append `--deep` to also run offline OS package
+checksum verification via `dpkg -V` / `rpm -Va` / `apk audit`. Append
+`--packages` when the user wants package inventory, CVE vulnerability checks,
+pending OS security updates, kernel reboot-required, and distro EOL auditing;
+add `--offline` or combine with `--strict-privacy` for 100% zero-network local
+package & OS health inspection.)*
 
 What `scan.py` audits on Linux servers & VPS hosts:
 - **0. Baseline, Kernel, Firewall, SSH & Auth**: Distro/kernel/virtualization
@@ -143,12 +149,23 @@ What `scan.py` audits on Linux servers & VPS hosts:
 - **6. Timeline & `--diff` Baseline Comparison**: Recent persistence/auth
   changes, automatic `±30m` timeline around `HIGH` findings, `--around` /
   `--file` queries, and read-only `--diff <baseline.json>` drift detection.
+- **7. Opt-In Package Inventory, CVEs, OS Updates & Lifecycle (`--packages`)**:
+  Read-only OS & language package inventory (`dpkg`, `rpm`, `apk`, `pacman`,
+  `PyPI`, `npm`/`pnpm`/`bun`, `crates.io`, pure-Python ELF `.go.buildinfo` Go
+  binaries in `/usr/local/bin` & `~/go/bin`, `RubyGems`, PHP `Composer` global,
+  `Conda`, `Linuxbrew`, `Snap`, `Flatpak`), cached OS security updates (never
+  running `apt update` / `dnf makecache` / `pacman -Sy`), pending kernel reboot
+  & offline distro EOL checks, and allowlisted HTTPS queries (`api.osv.dev` + 7
+  language registries, sending strictly `(ecosystem, name, version)`; disabled
+  automatically under `--offline` or `--strict-privacy`).
 
 ### 2. Targeted Follow-Up & Linux Server Triage Judgment
 
 - Useful read-only follow-up commands:
   ```bash
   python3 "$SKILL_DIR/scripts/scan.py" --deep
+  python3 "$SKILL_DIR/scripts/scan.py" --packages
+  python3 "$SKILL_DIR/scripts/scan.py" --packages --offline
   python3 "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
   python3 "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
   python3 "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
@@ -175,6 +192,15 @@ What `scan.py` audits on Linux servers & VPS hosts:
     `systemd-journald`) often show `/usr/sbin/... (deleted)` after `apt`/`dnf`
     security updates before restart. Contrast benign `/usr/sbin/... (deleted)`
     against `/memfd:... (deleted)` or `/tmp/... (deleted)` (which are `HIGH`).
+  - **Package CVEs vs. active compromise (`--packages` Verdict Isolation)**:
+    Unpatched `HIGH` CVEs, pending OS security updates, pending kernel reboots,
+    or an EOL distro indicate **vulnerability exposure / patching debt**, NOT
+    active malware compromise. `scan.py` isolates `category="packages"` from
+    triggering `"Likely Compromised"` (capping clean-but-unpatched hosts at
+    `"Needs Manual Review"`). Note honest coverage caveats from
+    `packages.coverage_notes` (e.g., stale local APT/DNF caches, unfixed
+    `no-dsa` distro-tracker filtering, Ubuntu Pro/ESM, or unindexed distros
+    like Arch/RHEL/derivatives).
 
 ### 3. Deliver the Report (Required Scan Report Template)
 
@@ -192,7 +218,7 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 - **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
 - **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. root/non-root visibility>
 - **Environment**: `<hostname>` | `<distro>` | Kernel `<release>` (`<arch>`) | Virt/Container: `<type>` | User: `<user>` (`root=<bool>`)
-- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Credential files opened=`0`
+- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Packages=`<off|online|offline|strict-privacy-offline>` | Credential files opened=`0`
 
 ---
 
@@ -224,7 +250,13 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 - **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated artifact, or "None identified">`
 - **Recent Activity (Last `<N>` Days)**: `<count>` modified systemd/cron/SSH items, `<count>` processes inspected, `<count>` listeners, `<count>` running containers.
 
-## 4. Recommended Next Steps *(Read-Only — No Changes Made)*
+## 4. Package Inventory, CVEs & Pending Updates *(Include Only When `--packages` Was Run)*
+
+- **OS Health**: Distro EOL=`<status / date>` | Reboot Required=`<yes/no>` | Pending OS Security Updates=`<count>` | Cache Age=`<N days>`
+- **Package Summary**: `<total>` installed (`<vulns>` vulnerable, `<outdated>` outdated) across `<ecosystems>`
+- **Notable Available Updates & Coverage Notes**: `<top pending updates and any coverage_notes>`
+
+## 5. Recommended Next Steps *(Read-Only — No Changes Made)*
 
 1. **Immediate Containment / Remediation** *(requires your confirmation before any action)*: `<specific actions or "No remediation required.">`
 2. **Credential & Key Rotation**: `<SSH keys, cloud IAM/instance credentials, DB/API tokens if compromised>`

@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.0.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, and container escapes.
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.1.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, and opt-in package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`).
 
 > Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
 
@@ -29,7 +29,7 @@ Most steps in Linux server incident triage are deterministic. Running them in a 
 
 ## Zero-Secret-Leak Privacy Architecture
 
-All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-audited test (`TestSourceAudit`) to pass exclusively through four guarded readers (`safe_read_head`, `safe_read_text`, `safe_read_bytes`, `safe_sha256`):
+All file reads in [`scripts/scan.py`](./scripts/scan.py) and [`scripts/packages.py`](./scripts/packages.py) are enforced by an AST-audited test (`TestSourceAudit`) to pass exclusively through five guarded readers (`safe_read_head`, `safe_read_text`, `safe_read_bytes`, `safe_sha256`, `safe_read_go_buildinfo`):
 
 1. **Tier 1 — Credential Stores (Never Opened, Symlink- & Case-Fold-Aware)**
    `is_sensitive_path()` resolves symlinks first and blocks `open()` on `/etc/shadow*`, `/etc/gshadow*`, `/etc/security/opasswd`, `/proc/*/environ`, `/proc/*/mem`, `/proc/kcore`, `/etc/ssh/ssh_host_*_key`, `/etc/ssl/private`, `/etc/pki/tls/private`, `/etc/letsencrypt/{live,archive}`, `/etc/wireguard`, `/etc/openvpn`, `/etc/ipsec.secrets`, `/etc/kubernetes/pki`, `/etc/kubernetes/*.conf`, `/var/run/secrets`, `/run/secrets`, `/var/lib/docker/swarm`, `/var/lib/etcd`, `~/.ssh/*` (except `authorized_keys`/`authorized_keys2` public metadata via Tier 2), `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker`, `~/.azure`, cloud CLI config dirs, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.my.cnf`, `wp-config.php`, `.htpasswd`, `*secret*`, `*credentials*`, `*.pem`, `*.key`, `*.p12`, and `*.kdbx`.
@@ -38,7 +38,9 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 3. **`--strict-privacy` Mode**
    Skips all Tier-2 text/history/cmdline/`authorized_keys` reads entirely, running purely on filesystem metadata, ELF headers, `/proc` links & maps, `/proc/modules`, and socket tables.
 4. **No Secret-Dumping Subprocesses or Prompts**
-   Never runs `env`, `printenv`, `ps eww`, or raw `docker inspect` (uses an explicit safe `--format` Go template excluding `.Config.Env`), and binds `stdin=/dev/null` on every subprocess.
+   Never runs `env`, `printenv`, `ps eww`, or raw `docker inspect` (uses an explicit safe `--format` Go template excluding `.Config.Env`), never runs cache-mutating package commands (`apt update`, `dnf makecache`, `pacman -Sy`), and binds `stdin=/dev/null` on every subprocess.
+5. **Opt-In Allowlisted HTTPS Boundary (`--packages`)**
+   Default `scan.py` has **zero** network client imports (100% offline). When `--packages` is explicitly passed (without `--offline` or `--strict-privacy`), [`scripts/packages.py`](./scripts/packages.py) queries only 8 allowlisted HTTPS hosts (`api.osv.dev`, `pypi.org`, `registry.npmjs.org`, `crates.io`, `rubygems.org`, `proxy.golang.org`, `repo.packagist.org`, `formulae.brew.sh`) with redirect re-validation, transmitting strictly `(ecosystem, name, version)` — never hostnames, file paths, usernames, or private registry tokens (`~/.npmrc`, `~/.pypirc`, `~/.composer/auth.json`, and `/etc/apt/auth.conf` are never opened).
 
 ## Scan Coverage
 
@@ -51,6 +53,7 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) are enforced by an AST-
 | **4. Processes & Network** | Live `/proc` audit: fileless `memfd_create` execution, fake kernel threads (`[kworker/...]` with a user-space exe), unlinked/deleted binaries in risky paths, `/proc/<pid>/maps` volatile shared libraries, live cryptominer/reverse-shell cmdlines; `ss` (with pure-Python `/proc/net/tcp` fallback) exposed risky ports (`2375` Docker TCP, `6379` Redis, `27017` MongoDB, `11211` Memcached, `10250` Kubelet, `2379` etcd), untrusted listeners, and outbound connections to mining pool ports |
 | **5. Containers & Tooling** | Docker/Podman socket permissions (`0666`), `/etc/docker/daemon.json` unencrypted TCP, running container audit (`--privileged`, `/` or `docker.sock` bind mounts, `--pid=host --net=host`, miner images — never reading `Config.Env`), inside-container `CAP_SYS_ADMIN`/socket escape checks, shell history (incl. `/dev/null` symlink anti-forensics), Git hooks, AI agent/MCP configs |
 | **6. Timeline & `--diff`** | Recent (14-day) persistence & auth modifications, automatic `±30m` timeline on `HIGH` findings, `--around` / `--file` targeted timelines, and read-only `--diff <baseline.json>` drift detection |
+| **7. Package CVEs, Updates & OS Lifecycle (`--packages`)** | Opt-in local inventory & OSV.dev CVE audit across OS packages (`Debian`, `Ubuntu`/`Ubuntu:Pro`, `Alpine`, `Rocky Linux`, `AlmaLinux` — backport-aware & filtering unfixed `no-dsa`/negligible tracker noise; local inventory + cached updates for `Arch`, `RHEL`/`Fedora`/`SUSE`, `Snap`, `Flatpak`), pure-Python ELF `.go.buildinfo` Go binaries (incl. GNU-`strip`ped binaries in `/usr/local/bin` & `~/go/bin`), `PyPI` (`dist-info`/`pipx`/`uv`/`conda`), `npm`/`pnpm`/`bun`, `crates.io`, `RubyGems`, PHP `Composer` global, and `Linuxbrew`; plus read-only cached OS security updates, pending kernel reboot detection, offline distro EOL checks, and **Verdict Isolation** (CVEs never falsely trigger `"Likely Compromised"`) |
 
 ## Directory Structure
 
@@ -65,9 +68,11 @@ linux-security-scan-skill/
 ├── SKILL.md                  # AI Skill instructions, report template, IR guide & zero-secret rules
 ├── report-example.html       # Anonymized inline HTML report layout example
 ├── scripts/
-│   └── scan.py               # Read-only Linux server triage script (Python 3.8+ stdlib only)
+│   ├── scan.py               # Read-only Linux server triage script (100% offline default, Python 3.8+ stdlib)
+│   └── packages.py           # Opt-in package inventory, OSV CVE, cached OS update, reboot & EOL module
 ├── tests/
-│   └── test_scan.py          # Unit tests & AST file-access privacy audit
+│   ├── test_scan.py          # Unit tests & AST file-access / network / read-only command audit
+│   └── test_packages.py      # 100% offline mocked unit tests for --packages collectors, ELF Go & OSV
 ├── LICENSE                   # MIT License
 ├── README.md                 # English documentation
 └── README.zh-TW.md           # Traditional Chinese documentation
@@ -85,6 +90,13 @@ python3 scripts/scan.py --strict-privacy
 
 # Deep mode: verify OS package binary checksums (dpkg -V / rpm -Va / apk audit)
 sudo python3 scripts/scan.py --deep
+
+# Opt-in package CVE, pending OS security update, kernel reboot & distro EOL audit
+python3 scripts/scan.py --packages
+
+# 100% offline package inventory, cached OS updates, kernel reboot & EOL audit (zero network)
+python3 scripts/scan.py --packages --offline
+python3 scripts/scan.py --strict-privacy --packages
 
 # Structured JSON output (also usable as a baseline snapshot for --diff)
 python3 scripts/scan.py --format json > baseline.json

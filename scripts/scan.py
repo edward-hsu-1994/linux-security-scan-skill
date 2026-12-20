@@ -68,6 +68,7 @@ import datetime
 import fnmatch
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -91,7 +92,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def _resolve_target_user() -> tuple:
@@ -112,7 +113,15 @@ def _resolve_target_user() -> tuple:
         return Path.home(), euid, os.environ.get("USER", str(euid))
 
 
+def _resolve_target_gid(uid: int) -> int:
+    try:
+        return pwd.getpwuid(uid).pw_gid
+    except KeyError:
+        return os.getgid()
+
+
 HOME, TARGET_UID, TARGET_USER = _resolve_target_user()
+TARGET_GID = _resolve_target_gid(TARGET_UID)
 HOME_S = str(HOME)
 UID = os.getuid()
 IS_LINUX = platform.system() == "Linux"
@@ -153,7 +162,7 @@ SENSITIVE_HOME_DIRS = (
     ".aws", ".gnupg", ".kube", ".docker", ".azure", ".oci",
     ".password-store", ".terraform.d", ".electrum", ".bitcoin", ".ethereum",
     ".heroku", ".vercel", ".netlify", ".supabase", ".railway", ".fly",
-    ".wrangler", ".ngrok2", ".m2", ".composer",
+    ".wrangler", ".ngrok2", ".m2", ".composer", ".config/composer",
     ".config/gcloud", ".config/gh", ".config/op", ".config/hub",
     ".config/rclone", ".config/github-copilot", ".config/solana",
     ".config/doctl", ".config/fly", ".config/netlify", ".config/supabase",
@@ -190,6 +199,8 @@ SENSITIVE_NAME_GLOBS = (
     "master.passwd", "htpasswd", ".htpasswd", "wp-config.php",
 )
 SSH_PUBLIC_KEY_FILES = frozenset(("authorized_keys", "authorized_keys2"))
+COMPOSER_DIRS_CF = frozenset((".composer", ".config/composer"))
+COMPOSER_LOCK_FILES = frozenset(("composer.lock",))
 PROC_SENSITIVE_RE = re.compile(r"^/proc/[^/]+/(environ|mem|auxv)$", re.I)
 
 
@@ -231,22 +242,30 @@ def is_sensitive_path(path: Any, home: Any = None) -> bool:
         if any(fnmatch.fnmatchcase(name, g) for g in SENSITIVE_NAME_GLOBS):
             return True
         for d in SENSITIVE_HOME_DIRS:
+            d_cf = d.casefold()
             full_cf = os.path.join(home_s, d).casefold()
-            if cand_cf == full_cf or cand_cf.startswith(full_cf + sep):
-                return True
-            # Also block equivalent paths under /root and /home/<other>/
-            if cand_cf.startswith("/root/" + d.casefold()) and (
-                cand_cf == "/root/" + d.casefold() or cand_cf.startswith("/root/" + d.casefold() + sep)
-            ):
-                return True
-            if cand_cf.startswith("/home/"):
+            matched_sub = None
+            if cand_cf == full_cf:
+                matched_sub = ""
+            elif cand_cf.startswith(full_cf + sep):
+                matched_sub = cand_cf[len(full_cf) + len(sep):]
+            elif cand_cf == "/root/" + d_cf:
+                matched_sub = ""
+            elif cand_cf.startswith("/root/" + d_cf + sep):
+                matched_sub = cand_cf[len("/root/" + d_cf) + len(sep):]
+            elif cand_cf.startswith("/home/"):
                 rest = cand_cf[len("/home/"):]
                 slash = rest.find(sep)
                 if slash > 0:
                     sub = rest[slash + 1:]
-                    d_cf = d.casefold()
-                    if sub == d_cf or sub.startswith(d_cf + sep):
-                        return True
+                    if sub == d_cf:
+                        matched_sub = ""
+                    elif sub.startswith(d_cf + sep):
+                        matched_sub = sub[len(d_cf) + len(sep):]
+            if matched_sub is not None:
+                if d_cf in COMPOSER_DIRS_CF and matched_sub in COMPOSER_LOCK_FILES:
+                    continue
+                return True
         for pre in SENSITIVE_ABS_PREFIXES:
             pre_cf = pre.casefold()
             if cand_cf == pre_cf or cand_cf.startswith(pre_cf + sep):
@@ -346,6 +365,115 @@ def safe_sha256(path: Any, max_bytes: int = 64 * 1024 * 1024) -> str | None:
         return None
 
 
+GO_BUILDINFO_MAGIC = b"\xff Go buildinf:"
+
+
+def safe_read_go_buildinfo(
+    path: Any,
+    max_scan_bytes: int = 2 * 1024 * 1024,
+    max_file_bytes: int = 128 * 1024 * 1024,
+) -> bytes | None:
+    """Guarded reader extracting only the Go buildinfo blob from an ELF binary (section or writable PT_LOAD)."""
+    try:
+        _guard(path)
+        size = _regular_size(path)
+        if size is None or size < 64 or size > max_file_bytes:
+            return None
+        with open(path, "rb") as fh:
+            ehdr = fh.read(64)
+            if len(ehdr) < 52 or not ehdr.startswith(b"\x7fELF"):
+                return None
+            ei_class, ei_data = ehdr[4], ehdr[5]
+            if ei_class not in (1, 2) or ei_data not in (1, 2):
+                return None
+            endian = "<" if ei_data == 1 else ">"
+            if ei_class == 2:
+                if len(ehdr) < 64:
+                    return None
+                e_phoff, e_shoff = struct.unpack(endian + "QQ", ehdr[32:48])
+                e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack(endian + "HHHHH", ehdr[54:64])
+            else:
+                e_phoff, e_shoff = struct.unpack(endian + "II", ehdr[28:36])
+                e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack(endian + "HHHHH", ehdr[42:52])
+
+            # 1. Standard ELF section table lookup (.go.buildinfo)
+            if (
+                e_shoff > 0
+                and 0 < e_shnum <= 4096
+                and e_shstrndx < e_shnum
+                and (64 if ei_class == 2 else 40) <= e_shentsize <= 256
+                and e_shoff + e_shnum * e_shentsize <= size
+            ):
+                fh.seek(e_shoff)
+                sh_raw = fh.read(e_shnum * e_shentsize)
+                if len(sh_raw) == e_shnum * e_shentsize:
+                    def _sh_entry(idx: int) -> tuple[int, int, int]:
+                        off = idx * e_shentsize
+                        if ei_class == 2:
+                            sh_name = struct.unpack(endian + "I", sh_raw[off:off + 4])[0]
+                            sh_offset, sh_size = struct.unpack(endian + "QQ", sh_raw[off + 24:off + 40])
+                        else:
+                            sh_name = struct.unpack(endian + "I", sh_raw[off:off + 4])[0]
+                            sh_offset, sh_size = struct.unpack(endian + "II", sh_raw[off + 16:off + 24])
+                        return sh_name, sh_offset, sh_size
+
+                    _, str_off, str_sz = _sh_entry(e_shstrndx)
+                    if 0 < str_sz <= 1024 * 1024 and str_off + str_sz <= size:
+                        fh.seek(str_off)
+                        shstr = fh.read(str_sz)
+                        for idx in range(e_shnum):
+                            sh_name, sh_off, sh_sz = _sh_entry(idx)
+                            if sh_name >= len(shstr):
+                                continue
+                            end = shstr.find(b"\x00", sh_name)
+                            sname = shstr[sh_name:end if end >= 0 else len(shstr)]
+                            if sname == b".go.buildinfo" and sh_sz >= 32 and sh_off < size:
+                                fh.seek(sh_off)
+                                blob = fh.read(min(sh_sz, 256 * 1024, size - sh_off))
+                                mpos = blob.find(GO_BUILDINFO_MAGIC)
+                                if mpos >= 0:
+                                    return blob[mpos:mpos + 65536]
+
+            # 2. Fallback for GNU-stripped Go binaries: scan writable PT_LOAD program segments
+            if (
+                e_phoff > 0
+                and 0 < e_phnum <= 256
+                and (56 if ei_class == 2 else 32) <= e_phentsize <= 128
+                and e_phoff + e_phnum * e_phentsize <= size
+            ):
+                fh.seek(e_phoff)
+                ph_raw = fh.read(e_phnum * e_phentsize)
+                if len(ph_raw) == e_phnum * e_phentsize:
+                    scanned = 0
+                    for idx in range(e_phnum):
+                        off = idx * e_phentsize
+                        if ei_class == 2:
+                            p_type, p_flags = struct.unpack(endian + "II", ph_raw[off:off + 8])
+                            p_offset, _va, _pa, p_filesz = struct.unpack(endian + "QQQQ", ph_raw[off + 8:off + 40])
+                        else:
+                            p_type, p_offset, _va, _pa, p_filesz, _msz, p_flags = struct.unpack(
+                                endian + "IIIIIII", ph_raw[off:off + 28]
+                            )
+                        if p_type != 1 or not (p_flags & 0x2) or p_filesz < 32 or p_offset >= size:
+                            continue
+                        budget = max_scan_bytes - scanned
+                        if budget <= 32:
+                            break
+                        to_read = min(p_filesz, budget, size - p_offset)
+                        fh.seek(p_offset)
+                        chunk = fh.read(to_read)
+                        scanned += len(chunk)
+                        mpos = chunk.find(GO_BUILDINFO_MAGIC)
+                        if mpos >= 0:
+                            if len(chunk) - mpos < 65536 and p_offset + mpos < size:
+                                fh.seek(p_offset + mpos)
+                                return fh.read(min(65536, size - (p_offset + mpos), p_filesz - mpos))
+                            return chunk[mpos:mpos + 65536]
+        return None
+    except (SensitiveReadBlocked, OSError, struct.error):
+        return None
+
+
 def safe_load_json(
     path: Any,
     max_bytes: int = 2 * 1024 * 1024,
@@ -410,6 +538,16 @@ def redact_known(text: str) -> str:
 def _looks_high_entropy(tok: str) -> bool:
     if SHA_HEX_RE.match(tok) or PATH_LIKE_RE.match(tok):
         return False
+    if "/" in tok and "=" not in tok and "+" not in tok:
+        segs = tok.split("/")
+        if len(segs) >= 3 and all(segs):
+            if not any(
+                len(seg) >= 24
+                and sum(bool(re.search(p, seg)) for p in (r"[a-z]", r"[A-Z]", r"[0-9]")) >= 3
+                and len(set(seg)) >= 12
+                for seg in segs
+            ):
+                return False
     classes = sum(bool(re.search(p, tok)) for p in (r"[a-z]", r"[A-Z]", r"[0-9]"))
     if classes < 3:
         return False
@@ -461,6 +599,60 @@ def run_cmd(cmd: list, timeout: float = 8.0) -> tuple:
         )
         return proc.returncode, proc.stdout, proc.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, "", str(exc)
+
+
+_STRIPPED_PKG_ENV_PREFIXES = ("NPM_CONFIG_", "CARGO_REGISTRIES_", "BUNDLE_")
+_STRIPPED_PKG_ENV_KEYS = frozenset((
+    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
+    "GOPROXY", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "COMPOSER_AUTH",
+))
+
+
+def run_user_cmd(cmd: list, timeout: float = 15.0) -> tuple:
+    """Run a user-scoped package manager CLI safely (drops privileges under sudo; blocks config/token reads)."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in _STRIPPED_PKG_ENV_KEYS and not k.startswith(_STRIPPED_PKG_ENV_PREFIXES)
+    }
+    env["LC_MESSAGES"] = "C"
+    env["LANG"] = env.get("LANG", "C.UTF-8")
+    env["PIP_CONFIG_FILE"] = "/dev/null"
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["NPM_CONFIG_USERCONFIG"] = "/dev/null"
+    env["NPM_CONFIG_GLOBALCONFIG"] = "/dev/null"
+    env["NO_UPDATE_NOTIFIER"] = "1"
+
+    cwd = HOME_S if os.path.isdir(HOME_S) else "/"
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "errors": "replace",
+        "timeout": timeout,
+        "env": env,
+        "cwd": cwd,
+    }
+    if UID == 0 and TARGET_UID != 0:
+        for xdg in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            env.pop(xdg, None)
+        env["HOME"] = HOME_S
+        env["USER"] = TARGET_USER
+        env["LOGNAME"] = TARGET_USER
+        if sys.version_info >= (3, 9):
+            kwargs["user"] = TARGET_UID
+            kwargs["group"] = TARGET_GID
+        else:  # pragma: no cover - Python 3.8 fallback
+            def _drop_privs() -> None:
+                os.setgid(TARGET_GID)
+                os.setuid(TARGET_UID)
+
+            kwargs["preexec_fn"] = _drop_privs
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.SubprocessError) as exc:
         return -1, "", str(exc)
 
 
@@ -1263,6 +1455,9 @@ def scan_baseline(findings: list, recent_cutoff: float) -> tuple:
     baseline = {
         "distro": os_rel.get("PRETTY_NAME") or platform.platform(),
         "distro_id": os_rel.get("ID", ""),
+        "distro_version_id": os_rel.get("VERSION_ID", ""),
+        "distro_codename": os_rel.get("VERSION_CODENAME", ""),
+        "os_release": os_rel,
         "kernel": platform.release(),
         "arch": platform.machine(),
         "in_container": virt["in_container"],
@@ -2770,9 +2965,10 @@ def extract_snapshot(
     containers: list,
     passwd_info: dict,
     auth_keys: list,
+    package_snapshot_items: list | None = None,
 ) -> dict:
     """Compact zero-secret baseline snapshot for --diff comparisons."""
-    return {
+    snap: dict[str, Any] = {
         "version": VERSION,
         "systemd_units": sorted(set(systemd_units)),
         "cron_files": sorted(set(cron_files)),
@@ -2784,17 +2980,34 @@ def extract_snapshot(
         "uid0_users": sorted(set(passwd_info.get("uid0_users", []))),
         "shell_users": sorted(set(passwd_info.get("shell_users", []))),
         "authorized_keys": sorted(set(auth_keys)),
-        "finding_keys": sorted(set(f"{f['severity']}:{f['code']}:{f.get('path', '')}" for f in findings)),
+        "finding_keys": sorted(set(
+            f"{f['severity']}:{f['code']}:{f.get('path', '')}"
+            for f in findings if f.get("category") != "packages"
+        )),
     }
+    if package_snapshot_items is not None:
+        snap["packages"] = sorted(set(package_snapshot_items))
+        snap["package_finding_keys"] = sorted(set(
+            f"{f['severity']}:{f['code']}:{f.get('evidence', {}).get('pkg_key', f['title'])}"
+            for f in findings if f.get("category") == "packages"
+        ))
+    return snap
 
 
 def compute_baseline_diff(prev_snap: dict, curr_snap: dict) -> dict:
     diff: dict[str, Any] = {}
-    keys = (
+    keys = [
         "systemd_units", "cron_files", "ld_so_preload", "kernel_modules",
         "suid_binaries", "listeners", "containers", "uid0_users",
         "shell_users", "authorized_keys", "finding_keys",
-    )
+    ]
+    notes: list[str] = []
+    prev_has_pkg = "packages" in prev_snap
+    curr_has_pkg = "packages" in curr_snap
+    if prev_has_pkg and curr_has_pkg:
+        keys.extend(["packages", "package_finding_keys"])
+    elif prev_has_pkg != curr_has_pkg:
+        notes.append("Package inventory & CVE diff skipped because only one snapshot enabled --packages.")
     total_added = 0
     total_removed = 0
     for k in keys:
@@ -2806,7 +3019,24 @@ def compute_baseline_diff(prev_snap: dict, curr_snap: dict) -> dict:
             diff[k] = {"added": added, "removed": removed}
             total_added += len(added)
             total_removed += len(removed)
-    return {"total_added": total_added, "total_removed": total_removed, "changes": diff}
+    res: dict[str, Any] = {"total_added": total_added, "total_removed": total_removed, "changes": diff}
+    if notes:
+        res["notes"] = notes
+    return res
+
+
+def _load_packages_module() -> Any:
+    pkg_path = Path(__file__).resolve().parent / "packages.py"
+    mod = sys.modules.get("linux_scan_packages")
+    if mod is not None:
+        return mod
+    spec = importlib.util.spec_from_file_location("linux_scan_packages", pkg_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load packages module from {pkg_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["linux_scan_packages"] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 # ===========================================================================
@@ -2893,10 +3123,46 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
     scan_shell_history(findings)
     scan_git_and_ai_agents(findings)
 
-    # Sort findings by severity then category
-    findings.sort(key=lambda f: (SEV_ORDER.get(f["severity"], 9), f["category"], f.get("path", "")))
+    packages_report = None
+    package_snapshot_items = None
+    package_counts = None
+    if getattr(args, "packages", False):
+        pkg_mod = _load_packages_module()
+        ctx = pkg_mod.ScanContext(
+            home=HOME,
+            target_uid=TARGET_UID,
+            target_gid=TARGET_GID,
+            target_user=TARGET_USER,
+            euid=UID,
+            version=VERSION,
+            is_linux=IS_LINUX,
+            strict_privacy=STRICT_PRIVACY,
+            offline=bool(getattr(args, "offline", False)),
+            verbose=bool(getattr(args, "verbose", False)),
+            os_release=dict(baseline.get("os_release") or {}),
+            kernel_release=str(baseline.get("kernel") or ""),
+            run_cmd=run_cmd,
+            run_user_cmd=run_user_cmd,
+            safe_read_text=safe_read_text,
+            safe_read_bytes=safe_read_bytes,
+            safe_load_json=safe_load_json,
+            safe_read_go_buildinfo=safe_read_go_buildinfo,
+            redact=redact,
+            make_finding=make_finding,
+            record_skipped_tier2=_record_skipped_tier2,
+        )
+        packages_report, pkg_findings, package_snapshot_items, package_counts = pkg_mod.run_package_audit(ctx)
+        findings.extend(pkg_findings)
 
-    # Auto-timeline around up to 2 HIGH findings with timestamps
+    # Remove internal os_release dict copy from baseline output to keep baseline schema clean
+    baseline.pop("os_release", None)
+
+    # Sort findings deterministically by severity, category, path, code, title
+    findings.sort(key=lambda f: (
+        SEV_ORDER.get(f["severity"], 9), f["category"], f.get("path", ""), f.get("code", ""), f.get("title", "")
+    ))
+
+    # Auto-timeline around up to 2 HIGH findings with timestamps (package findings have ts=None)
     timelines = []
     if not args.no_auto_timeline:
         seen_centers = []
@@ -2912,6 +3178,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
     snapshot = extract_snapshot(
         findings, systemd_units, cron_files, preload_entries,
         modules, suid_paths, listeners, containers, passwd_info, auth_keys,
+        package_snapshot_items=package_snapshot_items,
     )
 
     diff_result = None
@@ -2923,44 +3190,58 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
             diff_result = {"error": f"Could not load valid baseline snapshot from {args.diff}"}
 
     counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in (HIGH, MEDIUM, LOW, INFO)}
-    verdict = "Likely Compromised" if counts[HIGH] > 0 else ("Needs Manual Review" if counts[MEDIUM] > 0 else "No Compromise Detected")
+    # Verdict Isolation: unpatched package CVEs / distro EOL never falsely trigger "Likely Compromised"
+    intrusion_high = sum(1 for f in findings if f["severity"] == HIGH and f.get("category") != "packages")
+    if intrusion_high > 0:
+        verdict = "Likely Compromised"
+    elif counts[HIGH] > 0 or counts[MEDIUM] > 0:
+        verdict = "Needs Manual Review"
+    else:
+        verdict = "No Compromise Detected"
 
     with _STATE_LOCK:
         skipped = sorted(_SKIPPED_TIER2)
         blocked = sorted(_BLOCKED_READS)
 
-    return {
-        "meta": {
-            "version": VERSION,
-            "hostname": socket.gethostname(),
-            "user": TARGET_USER,
-            "uid": UID,
-            "root": UID == 0,
-            "os": platform.system(),
-            "strict_privacy": STRICT_PRIVACY,
-            "deep": bool(args.deep),
-            "since_days": args.since_days,
-            "duration_sec": round(time.monotonic() - t0, 2),
-            "credential_files_opened": 0,
-            "blocked_reads": blocked,
-            "skipped_tier2": skipped,
-            "warnings": warnings,
-            "verdict": verdict,
-            "counts": counts,
-            "stats": {
-                "processes_inspected": proc_stats["inspected"],
-                "processes_unreadable_exe": proc_stats["unreadable_exe"],
-                "staging_files_checked": staging_stats["files_checked"],
-                "staging_truncated": staging_stats["truncated"],
-                "webroot_files_checked": web_checked,
-                "systemd_units": len(systemd_units),
-                "cron_files": len(cron_files),
-                "listeners": len(listeners),
-                "containers": len(containers),
-                "kernel_modules": len(modules),
-                "deep_package_verify": deep_pkg,
-            },
+    meta_out: dict[str, Any] = {
+        "version": VERSION,
+        "hostname": socket.gethostname(),
+        "user": TARGET_USER,
+        "uid": UID,
+        "root": UID == 0,
+        "os": platform.system(),
+        "strict_privacy": STRICT_PRIVACY,
+        "deep": bool(args.deep),
+        "packages": bool(getattr(args, "packages", False)),
+        "since_days": args.since_days,
+        "duration_sec": round(time.monotonic() - t0, 2),
+        "credential_files_opened": 0,
+        "blocked_reads": blocked,
+        "skipped_tier2": skipped,
+        "warnings": warnings,
+        "verdict": verdict,
+        "counts": counts,
+        "stats": {
+            "processes_inspected": proc_stats["inspected"],
+            "processes_unreadable_exe": proc_stats["unreadable_exe"],
+            "staging_files_checked": staging_stats["files_checked"],
+            "staging_truncated": staging_stats["truncated"],
+            "webroot_files_checked": web_checked,
+            "systemd_units": len(systemd_units),
+            "cron_files": len(cron_files),
+            "listeners": len(listeners),
+            "containers": len(containers),
+            "kernel_modules": len(modules),
+            "deep_package_verify": deep_pkg,
         },
+    }
+    if packages_report is not None:
+        meta_out["packages_mode"] = packages_report.get("mode", "offline")
+        if package_counts is not None:
+            meta_out["package_counts"] = package_counts
+
+    result: dict[str, Any] = {
+        "meta": meta_out,
         "baseline": baseline,
         "findings": findings,
         "recent": sorted(recent_items, key=lambda x: x["ts"], reverse=True)[:40],
@@ -2968,6 +3249,9 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         "snapshot": snapshot,
         "diff": diff_result,
     }
+    if packages_report is not None:
+        result["packages"] = packages_report
+    return result
 
 
 def format_text(report: dict, verbose: bool = False) -> str:
@@ -3014,6 +3298,62 @@ def format_text(report: dict, verbose: bool = False) -> str:
     if low_hidden > 0:
         lines.append(f"\n({low_hidden} LOW finding(s) omitted; pass --verbose or --format json to view all.)")
 
+    if report.get("packages"):
+        pkg = report["packages"]
+        pstats = pkg.get("stats", {})
+        osh = pkg.get("os_health", {})
+        lines.append("\n--- Package Inventory & Updates ---")
+        lines.append(
+            f"Mode: {pkg.get('mode')} | Installed: {pstats.get('total_installed', 0)} | "
+            f"Vulnerable: {pstats.get('total_vulns', 0)} | "
+            f"OS Security Updates: {pstats.get('total_os_security_updates', 0)} | "
+            f"Outdated: {pstats.get('total_outdated', 0)} | "
+            f"Deprecated/Disabled: {pstats.get('total_deprecated', 0) + pstats.get('total_disabled', 0)} | "
+            f"Errors: {len(pkg.get('errors', []))}"
+        )
+        if osh.get("distro"):
+            cache_s = f"{osh['pkg_cache_age_days']}d" if osh.get("pkg_cache_age_days") is not None else "n/a"
+            lines.append(
+                f"OS Health: {osh.get('distro')} {osh.get('version_id', '')} "
+                f"(EOL={osh.get('eol_status', 'unknown')}{', ' + osh['eol_date'] if osh.get('eol_date') else ''}) | "
+                f"Reboot Required={osh.get('reboot_required', False)} | Cache Age={cache_s}"
+            )
+        by_eco = pstats.get("by_ecosystem", {})
+        if by_eco:
+            for eco_name, ec in sorted(by_eco.items()):
+                extra = []
+                if ec.get("deprecated") or ec.get("disabled"):
+                    extra.append(f"deprecated={ec.get('deprecated', 0)}/disabled={ec.get('disabled', 0)}")
+                if ec.get("truncated"):
+                    extra.append(f"truncated={ec['truncated']}")
+                suffix = f" ({', '.join(extra)})" if extra else ""
+                lines.append(
+                    f"  [{eco_name}] installed={ec.get('installed', 0)} "
+                    f"outdated={ec.get('outdated', 0)} vulns={ec.get('vulns', 0)}{suffix}"
+                )
+        updates = pkg.get("updates", [])
+        if updates:
+            shown_upd = updates if verbose else updates[:25]
+            lines.append(f"Available Updates ({len(shown_upd)} of {len(updates)} shown):")
+            for u in shown_upd:
+                sec_tag = " [SECURITY]" if u.get("security") else ""
+                lines.append(
+                    f"  - [{u.get('ecosystem')}] {u.get('name')} {u.get('version') or '(new)'} -> {u.get('latest_version')}{sec_tag}"
+                )
+            if not verbose and len(updates) > 25:
+                lines.append(f"  ... ({len(updates) - 25} more updates omitted; pass --verbose to view all)")
+        for note in pkg.get("coverage_notes", []):
+            lines.append(f"Note: {note}")
+        for err in pkg.get("errors", []):
+            lines.append(f"Error [{err.get('source', '?')}]: {err.get('error', '')}")
+        if verbose and pkg.get("inventory"):
+            lines.append(f"Full Inventory ({len(pkg['inventory'])} items):")
+            for item in pkg["inventory"]:
+                lines.append(
+                    f"  * [{item.get('ecosystem')}] {item.get('name')}=={item.get('raw_version')} "
+                    f"(source={item.get('source')}, status={item.get('status')})"
+                )
+
     if report.get("diff"):
         d = report["diff"]
         lines.append("\n--- Baseline Diff ---")
@@ -3021,6 +3361,8 @@ def format_text(report: dict, verbose: bool = False) -> str:
             lines.append(f"ERROR: {d['error']}")
         else:
             lines.append(f"Added: {d['total_added']} | Removed: {d['total_removed']}")
+            for n in d.get("notes", []):
+                lines.append(f"Note: {n}")
             for k, ch in d.get("changes", {}).items():
                 for a in ch.get("added", [])[:10]:
                     lines.append(f"  + [{k}] {a}")
@@ -3046,6 +3388,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--verbose", action="store_true", help="Include all LOW findings in text output.")
     p.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default: text).")
     p.add_argument("--deep", action="store_true", help="Run OS package checksum verification (dpkg -V / rpm -Va / apk audit).")
+    p.add_argument("--packages", action="store_true",
+                   help="Audit installed OS & language packages for CVEs, pending security updates, kernel reboot, and distro EOL.")
+    p.add_argument("--offline", action="store_true",
+                   help="Force zero network calls for --packages (local inventory, cached OS updates, reboot & EOL checks only).")
     p.add_argument("--since-days", type=int, default=14, help="Recent persistence/modification window in days (default: 14).")
     p.add_argument("--no-auto-timeline", action="store_true", help="Skip automatic +/-30m timeline expansion on HIGH findings.")
     p.add_argument("--around", type=str, default="", help="Targeted timeline around 'YYYY-MM-DD HH:MM:SS'.")

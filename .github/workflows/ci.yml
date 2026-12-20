@@ -31,16 +31,20 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python3 -m py_compile scripts/scan.py tests/test_scan.py
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py tests/test_scan.py tests/test_packages.py
 
       - name: Run unit tests & AST privacy audit
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test standard, strict-privacy, and --diff on Linux
+      - name: Smoke test standard, strict-privacy, --packages --offline, and --diff on Linux
         run: |
           python3 scripts/scan.py --no-auto-timeline --format json > /tmp/ci-std.json
-          python3 -c 'import json; d = json.load(open("/tmp/ci-std.json")); assert d["meta"]["os"] == "Linux"; assert d["meta"]["credential_files_opened"] == 0; assert d["meta"]["stats"]["processes_inspected"] > 0'
+          python3 -c 'import json; d = json.load(open("/tmp/ci-std.json")); assert d["meta"]["os"] == "Linux"; assert d["meta"]["credential_files_opened"] == 0; assert d["meta"]["stats"]["processes_inspected"] > 0; assert "packages" not in d'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json > /tmp/ci-baseline.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-baseline.json")); assert d["meta"]["strict_privacy"] is True; assert "snapshot" in d'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --diff /tmp/ci-baseline.json
-          rm -f /tmp/ci-std.json /tmp/ci-baseline.json
+          python3 scripts/scan.py --packages --offline --no-auto-timeline --format json > /tmp/ci-pkg-off.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-pkg-off.json")); assert d["packages"]["mode"] == "offline"; assert d["packages"]["stats"]["total_installed"] > 50; assert d["meta"]["credential_files_opened"] == 0'
+          python3 scripts/scan.py --strict-privacy --packages --no-auto-timeline --format json --diff /tmp/ci-pkg-off.json > /tmp/ci-pkg-strict.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-pkg-strict.json")); assert d["packages"]["mode"] == "strict-privacy-offline"; assert "package_network_queries" in d["meta"]["skipped_tier2"]; assert "error" not in d["diff"]'
+          rm -f /tmp/ci-std.json /tmp/ci-baseline.json /tmp/ci-pkg-off.json /tmp/ci-pkg-strict.json
