@@ -15,7 +15,7 @@
 
 ---
 
-一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.1.1`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸，以及選配的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`）。
+一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.2.0`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、選配的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與選配倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
 
 > 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
 
@@ -25,22 +25,24 @@
 
 - **程式碼層級保護機密** — 透過硬性檔案存取守門員（`_guard()`）禁止開啟 `/etc/shadow`、`/proc/*/environ`、SSH/TLS/K8s 私鑰與 `.env` 檔案，略過 systemd `Environment=` 值與 Docker `Config.Env`，並在輸出進入 LLM 上下文前進行多層遮罩。
 - **快速執行、節省 Token** — 約 1–2 秒即可完成 `/proc`、Socket、持久化目錄、核心模組、暫存區與容器掃描，只輸出按嚴重度（`HIGH` / `MEDIUM` / `LOW`）排序的異常項目。
-- **讓 AI 專注資安判讀** — 區分雲端映像檔預設值（如 `90-cloud-init-users`）、監控容器與套件更新後的 `(deleted)` 行程，和真正的挖礦程式、Rootkit 或 SSH 後門。
+- **讓 AI 專注資安判讀** — 區分雲端映像檔預設值（如 `90-cloud-init-users`）、監控容器與套件更新後的 `(deleted)` 行程，和真正的挖礦程式、Rootkit 或 SSH 後門，並依技能來源與審查優先度（星數與倉庫年齡僅為訊號，並非惡意軟體定論）判讀被標記的 agent 技能腳本。
 
 ## 零機密外洩隱私架構
 
-[`scripts/scan.py`](./scripts/scan.py) 與 [`scripts/packages.py`](./scripts/packages.py) 內所有檔案讀取皆受 `tests/test_scan.py` 中的 **AST 原始碼稽核測試（`TestSourceAudit`）** 約束，僅允許透過五個受保護讀取函式（`safe_read_head`、`safe_read_text`、`safe_read_bytes`、`safe_sha256`、`safe_read_go_buildinfo`）進行：
+[`scripts/scan.py`](./scripts/scan.py) 與 [`scripts/packages.py`](./scripts/packages.py) 內所有檔案讀取皆受 `tests/test_scan.py` 中的 **AST 原始碼稽核測試（`TestSourceAudit`）** 約束，僅允許透過五個受保護讀取函式（`safe_read_head`、`safe_read_text`、`safe_read_bytes`、`safe_sha256`、`safe_read_go_buildinfo`）進行。[`scripts/skill_repos.py`](./scripts/skill_repos.py) 則完全沒有直接檔案開啟，並受 AST 稽核約束僅能使用單一白名單 HTTPS 閘道且不讀取任何憑證：
 
 1. **Tier 1 — 機密儲存區（絕對不開啟，含符號連結與大小寫解析）**
    `is_sensitive_path()` 會先解析 symlink 並阻擋 `/etc/shadow*`、`/etc/gshadow*`、`/etc/security/opasswd`、`/proc/*/environ`、`/proc/*/mem`、`/proc/kcore`、`/etc/ssh/ssh_host_*_key`、`/etc/ssl/private`、`/etc/pki/tls/private`、`/etc/letsencrypt/{live,archive}`、`/etc/wireguard`、`/etc/openvpn`、`/etc/ipsec.secrets`、`/etc/kubernetes/pki`、`/etc/kubernetes/*.conf`、`/var/run/secrets`、`/run/secrets`、`/var/lib/docker/swarm`、`/var/lib/etcd`、`~/.ssh/*`（僅 `authorized_keys`/`authorized_keys2` 允許以 Tier 2 擷取公鑰指紋與選項）、`~/.aws`、`~/.kube`、`~/.gnupg`、`~/.docker`、`~/.azure`、各類雲端 CLI 設定目錄、`.env*`、`.netrc`、`.npmrc`、`.pypirc`、`.pgpass`、`.my.cnf`、`wp-config.php`、`.htpasswd`、`*secret*`、`*credentials*`、`*.pem`、`*.key`、`*.p12`、`*.kdbx`。
 2. **Tier 2 — 混合組態檔（記憶體結構化解析 + 遮罩）**
-   `sshd_config`、`authorized_keys`（僅輸出公鑰類型、指紋前綴與 `command=`/`environment=` 選項；若偵測到私鑰標頭立即中止）、systemd 單元（`Environment=` 僅取變數名稱）、cron、sudoers、shell rc/history、`/proc/<pid>/cmdline`、Webshell 片段、Git 與 AI Agent/MCP 設定均於記憶體解析並通過多層 `redact()` 遮罩。
+   `sshd_config`、`authorized_keys`（僅輸出公鑰類型、指紋前綴與 `command=`/`environment=` 選項；若偵測到私鑰標頭立即中止）、systemd 單元（`Environment=` 僅取變數名稱）、cron、sudoers、shell rc/history、`/proc/<pid>/cmdline`、Webshell 片段、Git 與 AI Agent/MCP 設定，以及已安裝技能檔案（`SKILL.md`、技能腳本、`.git/config`、`.skill-lock.json`、`package.json`）均於記憶體解析並通過多層 `redact()` 遮罩。
 3. **`--strict-privacy` 極致隱私模式**
-   完全跳過所有 Tier-2 文字/歷史/命令列/`authorized_keys` 讀取，僅憑檔案系統中繼資料、ELF 標頭、`/proc` 連結與 maps、`/proc/modules` 及 Socket 狀態完成掃描。
+   完全跳過所有 Tier-2 文字/歷史/命令列/`authorized_keys` 讀取，僅憑檔案系統中繼資料、ELF 標頭、`/proc` 連結與 maps、`/proc/modules` 及 Socket 狀態完成掃描（agent 技能符號連結與內附二進位檔檢查仍會執行）。
 4. **絕不執行洩漏機密或變更快取的子指令**
    絕不呼叫 `env`、`printenv`、`ps eww`、未過濾的 `docker inspect`（強制使用不含 `.Config.Env` 的 `--format` 模板），亦絕不執行 `apt update`、`dnf makecache`、`pacman -Sy` 等寫入型套件指令，且所有子行程皆綁定 `stdin=/dev/null`。
 5. **選配 8 站白名單 HTTPS 邊界（`--packages`）**
    預設 `scan.py` 完全不含網路連線模組（100% 離線）。僅在明確傳入 `--packages`（且未開啟 `--offline` 或 `--strict-privacy`）時，[`scripts/packages.py`](./scripts/packages.py) 才會查詢 8 個白名單 HTTPS 站台（`api.osv.dev`、`pypi.org`、`registry.npmjs.org`、`crates.io`、`rubygems.org`、`proxy.golang.org`、`repo.packagist.org`、`formulae.brew.sh`，含轉址二次校驗），且僅傳送 `(ecosystem, name, version)`，絕不開啟 `~/.npmrc`、`~/.pypirc`、`~/.composer/auth.json` 或 `/etc/apt/auth.conf`。
+6. **選配未認證 GitHub 倉庫白名單邊界（`--check-skill-repos`）**
+   僅在明確傳入 `--check-skill-repos` 時由 `scan.py` 延遲載入 [`scripts/skill_repos.py`](./scripts/skill_repos.py)，且只會向單一白名單 HTTPS 主機（`api.github.com`）發送未認證公開 `GET` 請求，包含轉址二次校驗（僅 HTTPS、僅 443/None 埠、禁止 URL userinfo）、嚴格 `owner`/`repo` 驗證與固定標頭（`Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28`、`User-Agent: linux-security-scan/{version}`）。絕不讀取或傳送 GitHub Token 或任何認證標頭，並在 `--offline` 或 `--strict-privacy` 下完全不連網。本機 `.git/config` 遠端 URL 中的帳密／Token 僅於記憶體中丟棄，絕不寫入報告。
 
 ## 掃描涵蓋項目
 
@@ -54,6 +56,34 @@
 | **5. 容器與開發工具鏈** | Docker/Podman socket 權限（`0666`）、`/etc/docker/daemon.json` 未加密 TCP 監聽、執行中容器（`--privileged`、掛載 `/` 或 `docker.sock`、`--pid=host --net=host`、挖礦映像檔 — 絕不讀取 `Config.Env`）、容器內部 `CAP_SYS_ADMIN`/socket 逃逸檢測、shell history（含 `/dev/null` 反鑑識符號連結）、Git hooks 與 AI Agent/MCP 設定 |
 | **6. 時間軸與 `--diff` 基線比對** | 近期（預設 14 天）持久化與認證異動、偵測 `HIGH` 異常時自動展開 `±30m` 時間軸、`--around` / `--file` 指定時間軸，以及唯讀 `--diff <baseline.json>` 飄移比對 |
 | **7. 套件盤點、CVE 與系統更新／EOL（`--packages`）** | 選配本地套件盤點與 OSV.dev 漏洞查詢：涵蓋 Linux 發行版套件（`Debian`、`Ubuntu`/`Ubuntu:Pro`、`Alpine`、`Rocky Linux`、`AlmaLinux` — 支援 backport 版號並過濾無修補 `no-dsa`/negligible 雜訊；`Arch`、`RHEL`/`Fedora`/`SUSE`、`Snap`、`Flatpak` 提供本地盤點與快取更新）、純 Python 解析 ELF `.go.buildinfo`（支援 GNU `strip` 後的 `/usr/local/bin` 與 `~/go/bin` Go 執行檔，無須安裝 `go` CLI）、`PyPI`（`dist-info`/`pipx`/`uv`/`conda`）、`npm`/`pnpm`/`bun`、`crates.io`、`RubyGems`、PHP `Composer` 全域套件與 `Linuxbrew`；並檢查本地快取安全更新、核心待重開機、離線發行版 EOL 與 **Verdict 隔離**（未修補 CVE 不會誤判為 `Likely Compromised`） |
+| **8. 已安裝 AI Agent Skills 與 GitHub 來源追溯（`--skill-dir`、`--check-skill-repos`）** | 自動探索標準全域技能目錄、受限深度插件 `skills/` 目錄與可重複指定的 `--skill-dir`；以 realpath 去重並保留別名，排除掃描器自身技能。離線靜態稽核：符號連結指向 Tier-1 憑證儲存區或高風險系統／暫存位置、內附 ELF/Mach-O/PE 二進位檔（隱藏檔或已知惡意檔名為 `HIGH`）、技能腳本（下載後執行／反向 Shell／挖礦 RCE、混淆執行、憑證／IMDS 存取、持久化或 Agent 設定竄改、外洩、明文遠端 HTTP）與 `SKILL.md`（隱藏／雙向控制／Tag Unicode、風險指令並排除明確禁止的安全說明、提示注入線索）。離線本機來源追溯（`.git/config` 含 worktree `gitdir`、`.skill-lock.json`、`package.json`、frontmatter、內建目錄、`local_only`）；選配未認證 `api.github.com` 查詢星數信任等級、倉庫年齡（`<30d`）、`archived`/`disabled`/轉移/`404` 發現、低信任加上靜態發現的升級告警，以及 403/429 速率限制處理 |
+
+**統一的 Agent Skills 發現代碼（`skill_*`）**：`skill_symlink_sensitive`、`skill_symlink_suspicious`、`skill_binary_untrusted`、`skill_script_download_exec`、`skill_script_obfuscated_exec`、`skill_script_credential_access`、`skill_script_persistence`、`skill_script_network_exfil`（`MEDIUM`）、`skill_script_insecure_http`（`LOW`）、`skill_md_hidden_unicode`、`skill_md_risky_command`、`skill_md_prompt_injection`，以及 `skill_repo_disabled`、`skill_repo_not_found`、`skill_repo_low_trust_with_findings`、`skill_repo_archived`、`skill_repo_transferred`、`skill_repo_very_low_stars`（`LOW`，掃描器自身與 builtin 技能略過）。每次執行 GitHub 倉庫查詢上限為 `DEFAULT_MAX_REPOS = 40` 個不重複倉庫。
+
+## 專案目錄結構
+
+```text
+linux-security-scan-skill/
+├── .github/
+│   └── workflows/
+│       └── ci.yml            # Linux CI（單元測試、AST 稽核、冒煙檢查）
+├── assets/
+│   ├── wordmark.svg          # 淺色模式標誌
+│   └── wordmark-dark.svg     # 深色模式標誌
+├── SKILL.md                  # AI Skill 指令、報告範本、事件回應指南與零機密規則
+├── report-example.html       # 匿名化行內 HTML 報告範例
+├── scripts/
+│   ├── scan.py               # 唯讀 Linux 伺服器初篩腳本（預設 100% 離線，Python 3.8+ 標準庫）
+│   ├── packages.py           # 選配套件盤點、OSV CVE、快取更新、重開機與 EOL 模組
+│   └── skill_repos.py        # 選配未認證 api.github.com 技能倉庫健康度／星數模組
+├── tests/
+│   ├── test_scan.py          # 單元測試與 AST 檔案存取／網路／唯讀指令稽核
+│   ├── test_packages.py      # --packages 收集器、ELF Go 與 OSV 的 100% 離線模擬測試
+│   └── test_skill_repos.py   # --check-skill-repos 的 100% 離線模擬測試
+├── LICENSE                   # MIT License
+├── README.md                 # 英文說明文件
+└── README.zh-TW.md           # 繁體中文說明文件
+```
 
 ## 手動執行方式
 
@@ -74,6 +104,14 @@ python3 scripts/scan.py --packages
 # 100% 離線套件盤點、本地快取更新、核心待重開機與 EOL 檢查（零網路連線）
 python3 scripts/scan.py --packages --offline
 python3 scripts/scan.py --strict-privacy --packages
+
+# 稽核已安裝 AI agent 技能（自動探索）並加入自訂技能目錄
+python3 scripts/scan.py --skill-dir /path/to/skills
+python3 scripts/scan.py --skill-dir /path/to/skills --check-skill-repos
+
+# 零網路技能倉庫檢查（選配 api.github.com 查詢在 --offline 或 --strict-privacy 下自動停用）
+python3 scripts/scan.py --check-skill-repos --offline
+python3 scripts/scan.py --strict-privacy --check-skill-repos
 
 # 輸出結構化 JSON（可保存作為 --diff 基線快照）
 python3 scripts/scan.py --format json > baseline.json

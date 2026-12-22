@@ -6,10 +6,12 @@ description: >-
   detect SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT),
   systemd/cron/udev/ld.so.preload persistence, LKM rootkits, fileless memfd
   execution, webshells, risky SUID/capabilities, exposed database/Docker ports,
-  container escapes, and opt-in package CVEs / pending OS security updates /
-  kernel reboot / distro EOL (--packages). Use when the user asks to audit Linux
-  server security, check a VPS for malware/rootkits/miners/CVEs, or investigate
-  a suspected intrusion.
+  container escapes, opt-in package CVEs / pending OS security updates /
+  kernel reboot / distro EOL (--packages), and installed AI Agent Skills
+  security auditing with offline GitHub provenance and opt-in repository
+  health/star evaluation (--skill-dir, --check-skill-repos). Use when the user
+  asks to audit Linux server security, check a VPS for malware/rootkits/miners/
+  CVEs, audit installed AI agent skills, or investigate a suspected intrusion.
 ---
 
 # Linux Server & Cloud VPS Security Scan
@@ -43,15 +45,23 @@ Report Template** below.
    - **Tier 2 — Mixed configs (delegate ONLY to `scan.py`)**: Never open
      `~/.ssh/authorized_keys`, `/etc/ssh/sshd_config`, systemd units, cron
      files, `/etc/sudoers*`, shell rc files, shell history, `/proc/*/cmdline`,
-     or AI agent / MCP configs directly—even if `scan.py` flags a line in them.
-     `scan.py` parses them locally in memory, drops `Environment=` values and
-     Docker `Config.Env`, and redacts free text before printing.
+     AI agent / MCP configs, or installed agent skill files (`SKILL.md`,
+     skill scripts, `.git/config`, `.skill-lock.json`, `package.json`)
+     directly—even if `scan.py` flags a line in them. `scan.py` parses them
+     locally in memory, drops `Environment=` values and Docker `Config.Env`,
+     and redacts free text before printing; `--strict-privacy` skips Tier-2
+     skill text reads entirely.
    - **Never run secret-dumping commands**: Never run `env`, `printenv`, `set`,
      `export`, `ps eww`, `cat /proc/*/environ`, or raw `docker inspect` /
      `podman inspect` (which dumps `Config.Env`).
 3. **Run the bundled script first**: Do not recreate deterministic checks with
    ad-hoc shell commands; let [`scripts/scan.py`](./scripts/scan.py) gather and
    rank all evidence in one fast pass.
+4. **Opt-in network boundary**: Default `scan.py` is 100% offline. Only
+   `--packages` or `--check-skill-repos` (without `--offline` or
+   `--strict-privacy`) make allowlisted HTTPS requests. `--check-skill-repos`
+   sends unauthenticated public `GET` requests only to `api.github.com`
+   (redirects re-validated) and never reads or transmits GitHub tokens.
 
 ## Optional Host UI Tools (Use When Available)
 
@@ -100,7 +110,12 @@ checksum verification via `dpkg -V` / `rpm -Va` / `apk audit`. Append
 `--packages` when the user wants package inventory, CVE vulnerability checks,
 pending OS security updates, kernel reboot-required, and distro EOL auditing;
 add `--offline` or combine with `--strict-privacy` for 100% zero-network local
-package & OS health inspection.)*
+package & OS health inspection. Installed AI agent skills are auto-discovered
+offline from standard agent skill roots and plugin `skills/` directories; pass
+repeatable `--skill-dir <path>` for custom skill directories. Add
+`--check-skill-repos` for opt-in unauthenticated `api.github.com` repository
+health/star evaluation—automatically disabled under `--offline` or
+`--strict-privacy`.)*
 
 What `scan.py` audits on Linux servers & VPS hosts:
 - **0. Baseline, Kernel, Firewall, SSH & Auth**: Distro/kernel/virtualization
@@ -158,6 +173,32 @@ What `scan.py` audits on Linux servers & VPS hosts:
   & offline distro EOL checks, and allowlisted HTTPS queries (`api.osv.dev` + 7
   language registries, sending strictly `(ecosystem, name, version)`; disabled
   automatically under `--offline` or `--strict-privacy`).
+- **8. Installed AI Agent Skills & GitHub Provenance (`--skill-dir`,
+  `--check-skill-repos`)**: Hybrid offline discovery across standard global
+  skill roots (`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/skills`,
+  `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`, `~/.codex/skills`,
+  `~/.cursor/skills`, `~/.config/opencode/skills`, `~/.opencode/skills`,
+  `~/.codeium/windsurf/skills`, `~/.omp/agent/skills`, `~/.pi/agent/skills`,
+  `~/.openclaw/skills`, `~/.cline/skills`, `~/.roo/skills`,
+  `~/.copilot/skills`), bounded plugin `skills/` directories, and repeatable
+  `--skill-dir` paths; realpath deduplication with alias tracking and
+  self-scanner exclusion. Static audit (all guard-protected, category `agent`):
+  symlinks into Tier-1 credential stores or high-risk system/temp locations
+  (runs under `--strict-privacy`), bundled ELF/Mach-O/PE binaries including
+  hidden or known-malware names (runs under `--strict-privacy`), skill scripts
+  for download-and-execute/reverse-shell/miner RCE, obfuscated execution,
+  credential/key-store/cloud-IMDS access, persistence or agent-config
+  tampering, network exfiltration, and plaintext remote HTTP, plus `SKILL.md`
+  hidden/bidi/tag Unicode, risky shell commands, and prompt-injection cues
+  (skipped for negated safety documentation). Offline local provenance
+  resolution (`.git/config` incl. worktree `gitdir`, `.skill-lock.json`,
+  `package.json`, `SKILL.md` frontmatter, builtin dirs, `local_only`) strips
+  URL userinfo/tokens in memory. Opt-in `--check-skill-repos` performs
+  unauthenticated allowlisted `api.github.com` GETs for star trust tiers
+  (`high` / `moderate` / `low` / `very_low`), repo age (`<30d` new repo),
+  `archived` / `disabled` / transferred / `404` findings, and combined
+  low-trust + static-finding escalation, halting cleanly on HTTP 403/429
+  rate limits; zero network under `--offline` or `--strict-privacy`.
 
 ### 2. Targeted Follow-Up & Linux Server Triage Judgment
 
@@ -166,6 +207,9 @@ What `scan.py` audits on Linux servers & VPS hosts:
   python3 "$SKILL_DIR/scripts/scan.py" --deep
   python3 "$SKILL_DIR/scripts/scan.py" --packages
   python3 "$SKILL_DIR/scripts/scan.py" --packages --offline
+  python3 "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/custom-skills
+  python3 "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/custom-skills --check-skill-repos
+  python3 "$SKILL_DIR/scripts/scan.py" --check-skill-repos --offline
   python3 "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
   python3 "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
   python3 "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
@@ -201,6 +245,27 @@ What `scan.py` audits on Linux servers & VPS hosts:
     `packages.coverage_notes` (e.g., stale local APT/DNF caches, unfixed
     `no-dsa` distro-tracker filtering, Ubuntu Pro/ESM, or unindexed distros
     like Arch/RHEL/derivatives).
+  - **Agent Skill Script & GitHub Provenance Triage**:
+    - Inspect any flagged skill scripts or `SKILL.md` read-only (never open
+      Tier-1 credentials or secret stores) to distinguish genuine threats
+      (download-and-execute, obfuscated payload execution, credential/IMDS
+      exfiltration, persistence or agent-config tampering) from benign
+      security/admin tools (scanners that document detection patterns, backup
+      or ops scripts that legitimately read environment variables or call
+      APIs). Review the matched line and the skill's provenance before judging.
+    - Interpret GitHub repository results: star trust tiers `>= 500` = **high**,
+      `50–499` = **moderate**, `10–49` = **low**, `< 10` = **very low**;
+      `404` = deleted, renamed, or private (private repos also return 404 to
+      unauthenticated queries); `archived` = unmaintained; `disabled` = GitHub
+      disabled the repo (high priority); `transferred` = redirects to a
+      different `owner/repo` (verify the new owner); `local_only` = no public
+      GitHub provenance found locally.
+    - Explicitly treat low stars or `local_only` as a **review-priority signal,
+      not proof of malware**. Low-star / 404 / local-only combined with
+      suspicious script or instruction findings (`skill_script_*`,
+      `skill_md_*`) requires high-priority manual audit.
+    - Note any rate-limit or coverage caveats from
+      `agent_skills.repo_check.coverage_notes`.
 
 ### 3. Deliver the Report (Required Scan Report Template)
 
@@ -218,7 +283,7 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 - **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
 - **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. root/non-root visibility>
 - **Environment**: `<hostname>` | `<distro>` | Kernel `<release>` (`<arch>`) | Virt/Container: `<type>` | User: `<user>` (`root=<bool>`)
-- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Packages=`<off|online|offline|strict-privacy-offline>` | Credential files opened=`0`
+- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Packages=`<off|online|offline|strict-privacy-offline>` | Agent Skills=`<discovered>` / Repo check=`<off|online|offline|strict-privacy-offline>` | Credential files opened=`0`
 
 ---
 
@@ -256,11 +321,24 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 - **Package Summary**: `<total>` installed (`<vulns>` vulnerable, `<outdated>` outdated) across `<ecosystems>`
 - **Notable Available Updates & Coverage Notes**: `<top pending updates and any coverage_notes>`
 
-## 5. Recommended Next Steps *(Read-Only — No Changes Made)*
+## 5. Installed AI Agent Skills & GitHub Provenance *(Include When Skills Were Discovered)*
+
+- **Discovery Summary**: `<total>` skill(s) discovered (`<self_scanner>` self-scanner) | GitHub provenance=`<count>` | Repo check=`<off|online|offline|strict-privacy-offline>`
+- **Skills**:
+
+| Skill | Canonical Path | GitHub Repo | Stars / Status | Script / SKILL.md Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| `<name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
+
+- **Coverage / Rate-Limit Notes**: `<agent_skills.repo_check.coverage_notes or "none">`
+- **Review Priority**: `<low stars, new repos (<30d), 404/private, and local_only are review-priority signals only; low stars alone does not prove malware.>`
+
+## 6. Recommended Next Steps *(Read-Only — No Changes Made)*
 
 1. **Immediate Containment / Remediation** *(requires your confirmation before any action)*: `<specific actions or "No remediation required.">`
 2. **Credential & Key Rotation**: `<SSH keys, cloud IAM/instance credentials, DB/API tokens if compromised>`
 3. **Hardening Recommendations**: `<e.g., disable PasswordAuthentication, bind Redis/Docker to localhost, enable ufw/nftables, run --deep with sudo>`
+4. **Agent Skill Review**: `<remove or pin untrusted local_only / low-trust skills with HIGH static findings, inspect flagged scripts, and rotate any credentials exposed to them>`
 ```
 
 ### 4. Offer Next Steps (After the Report Is Rendered)

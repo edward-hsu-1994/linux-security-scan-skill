@@ -31,12 +31,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python3 -m py_compile scripts/scan.py scripts/packages.py tests/test_scan.py tests/test_packages.py
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py tests/test_scan.py tests/test_packages.py tests/test_skill_repos.py
 
       - name: Run unit tests & AST privacy audit
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test standard, strict-privacy, --packages --offline, and --diff on Linux
+      - name: Smoke test standard, strict-privacy, --packages --offline, agent skills, and --diff on Linux
         run: |
           python3 scripts/scan.py --no-auto-timeline --format json > /tmp/ci-std.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-std.json")); assert d["meta"]["os"] == "Linux"; assert d["meta"]["credential_files_opened"] == 0; assert d["meta"]["stats"]["processes_inspected"] > 0; assert "packages" not in d'
@@ -47,4 +47,10 @@ jobs:
           python3 -c 'import json; d = json.load(open("/tmp/ci-pkg-off.json")); assert d["packages"]["mode"] == "offline"; assert d["packages"]["stats"]["total_installed"] > 50; assert d["meta"]["credential_files_opened"] == 0'
           python3 scripts/scan.py --strict-privacy --packages --no-auto-timeline --format json --diff /tmp/ci-pkg-off.json > /tmp/ci-pkg-strict.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-pkg-strict.json")); assert d["packages"]["mode"] == "strict-privacy-offline"; assert "package_network_queries" in d["meta"]["skipped_tier2"]; assert "error" not in d["diff"]'
-          rm -f /tmp/ci-std.json /tmp/ci-baseline.json /tmp/ci-pkg-off.json /tmp/ci-pkg-strict.json
+          python3 scripts/scan.py --skill-dir . --no-auto-timeline --format json > /tmp/ci-skills.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-skills.json")); assert d["meta"]["stats"]["agent_skills"] >= 1; assert any(s["self_scanner"] for s in d["agent_skills"]["skills"])'
+          python3 scripts/scan.py --check-skill-repos --offline --no-auto-timeline --format json > /tmp/ci-repos-off.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-repos-off.json")); assert d["agent_skills"]["repo_check"]["mode"] == "offline"; assert d["agent_skills"]["repo_check"]["checked"] == 0'
+          python3 scripts/scan.py --strict-privacy --check-skill-repos --no-auto-timeline --format json > /tmp/ci-repos-strict.json
+          python3 -c 'import json; d = json.load(open("/tmp/ci-repos-strict.json")); assert d["agent_skills"]["repo_check"]["mode"] == "strict-privacy-offline"; assert "skill_repo_network_queries" in d["meta"]["skipped_tier2"]'
+          rm -f /tmp/ci-std.json /tmp/ci-baseline.json /tmp/ci-pkg-off.json /tmp/ci-pkg-strict.json /tmp/ci-skills.json /tmp/ci-repos-off.json /tmp/ci-repos-strict.json

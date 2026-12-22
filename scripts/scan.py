@@ -33,6 +33,12 @@ webshells, risky SUID/capabilities, exposed listeners, and container escapes.
                            exposure, privileged/host-mount containers (never
                            reading Config.Env), container escape indicators,
                            shell history, Git hooks, AI agent / MCP configs
+  5b. AI Agent Skills      Hybrid discovery of installed skills (standard
+                           roots, plugin dirs, --skill-dir), offline static
+                           audit (symlinks, bundled binaries, scripts, SKILL.md
+                           Unicode/commands/prompt injection), local GitHub
+                           provenance extraction, and opt-in unauthenticated
+                           api.github.com repo health / stars check
   6. Timeline & Diff       Recent (14-day) persistence & auth changes, auto
                            +/-30m timeline on HIGH findings, --around / --file,
                            and read-only --diff baseline comparison
@@ -92,7 +98,8 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
+SELF_SKILL_ROOT = os.path.realpath(str(Path(__file__).resolve().parents[1]))
 
 
 def _resolve_target_user() -> tuple:
@@ -773,9 +780,7 @@ ELF_MACHINES = {
 }
 
 
-def inspect_elf_header(path: Any) -> dict | None:
-    """Parse minimal ELF header fields (class, machine) from first 64 bytes."""
-    head = safe_read_head(path, 64)
+def _parse_elf_header_bytes(head: bytes | None) -> dict | None:
     if not head or len(head) < 20 or not head.startswith(b"\x7fELF"):
         return None
     ei_class = head[4]
@@ -787,6 +792,11 @@ def inspect_elf_header(path: Any) -> dict | None:
         "type": {2: "EXEC", 3: "DYN", 1: "REL"}.get(e_type, str(e_type)),
         "arch": ELF_MACHINES.get(e_machine, str(e_machine)),
     }
+
+
+def inspect_elf_header(path: Any) -> dict | None:
+    """Parse minimal ELF header fields (class, machine) from first 64 bytes."""
+    return _parse_elf_header_bytes(safe_read_head(path, 64))
 
 
 @functools.lru_cache(maxsize=512)
@@ -3072,6 +3082,1038 @@ def scan_git_and_ai_agents(findings: list) -> None:
 
 
 # ===========================================================================
+# Section 5b: Installed AI Agent Skills Security Audit & GitHub Provenance
+# ===========================================================================
+GLOBAL_SKILL_ROOTS = (
+    ".agents/skills", ".claude/skills", ".gemini/skills",
+    ".gemini/config/skills", ".gemini/antigravity/skills", ".codex/skills",
+    ".cursor/skills", ".config/opencode/skills", ".opencode/skills",
+    ".codeium/windsurf/skills", ".omp/agent/skills", ".pi/agent/skills",
+    ".openclaw/skills", ".cline/skills", ".roo/skills", ".copilot/skills",
+)
+PLUGIN_SKILL_ROOTS = (
+    ".claude/plugins", ".gemini/config/plugins", ".codex/plugins",
+)
+SKILL_SKIP_DIRS = frozenset((".git", "node_modules", "__pycache__", ".venv", "venv"))
+SKILL_PLUGIN_MAX_DEPTH = 4
+SKILL_MAX_DEPTH = 6
+SKILL_MAX_FILES = 500
+SKILL_SCRIPT_EXTS = frozenset((
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts",
+    ".rb", ".pl", ".php",
+))
+SKILL_BUILTIN_PREFIXES = ("/builtin/skills", "/Applications/", "/usr/share/", "/opt/")
+SKILL_SYMLINK_ESCAPE_PREFIXES = (
+    "/etc", "/proc", "/sys", "/dev", "/var/run", "/run",
+    "/tmp", "/var/tmp", "/dev/shm", "/root",
+)
+SKILL_ESCAPE_HOME_SUBDIRS = (".ssh", ".config", ".local/share")
+MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+)
+PE_EXTS = frozenset((".exe", ".dll", ".scr", ".bat"))
+
+GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+GITHUB_FRONTMATTER_KEYS = ("repository", "repo", "source", "homepage", "url")
+GITHUB_URL_SCHEMES = ("https", "http", "ssh", "git")
+
+SKILL_DOWNLOAD_EXEC_RE = re.compile(
+    r"(?i)(?:\b(?:curl|wget)\b[^\n|;&]{0,300}\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b"
+    r"|\b(?:curl|wget)\b[^\n|;&]{0,300}\|\s*(?:sudo\s+)?python[23]?\b)"
+)
+SKILL_BASE64_PIPE_RE = re.compile(
+    r"(?i)\bbase64\s+(?:-d|--decode)\b[^\n]{0,200}\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b"
+)
+SKILL_B64_DECODE_RE = re.compile(
+    r"(?i)(?:b64decode\b|base64\s+(?:-d|--decode)\b|atob\s*\(|"
+    r"Buffer\.from\s*\([^\n)]{0,200}base64|zlib\.decompress\s*\(|marshal\.loads\s*\()"
+)
+SKILL_EVAL_EXEC_RE = re.compile(r"(?i)\b(?:eval|exec)\b")
+SKILL_CRED_RE = re.compile(
+    r"(?i)(?:/etc/shadow\b|\.ssh/id_[A-Za-z0-9_.\-]*|\.aws/credentials\b|"
+    r"\.kube/config\b|\.gnupg\b|\.docker/config\.json\b|"
+    r"/proc/(?:[A-Za-z0-9_.\-]+|\*)/environ\b|"
+    r"\b169\.254\.169\.254\b|\bmetadata\.google\.internal\b|"
+    r"\bsecret-tool\b|\bgnome-keyring\b|\bkwallet\b|"
+    r"\bsecurity\s+find-generic-password\b|\bwallet\.dat\b|"
+    r"\.git-credentials\b|\.netrc\b|\.npmrc\b|\.pypirc\b|"
+    r"\bLogin Data\b|\bcookies\.sqlite\b)"
+)
+SKILL_PERSIST_RE = re.compile(
+    r"(?i)(?:(?:^|[\s;|&`(])crontab\s+(?:-[elru]|/|\S)|"
+    r"/etc/cron(?:tab|\.d|\.daily|\.hourly|\.weekly|\.monthly)?\b|"
+    r"\bsystemctl\s+enable\b|/etc/systemd/system\b|\.config/systemd/user\b|"
+    r"/etc/ld\.so\.preload\b|/etc/udev/rules\.d\b|/etc/hosts\b|"
+    r"\bauthorized_keys\b|\bLaunch(?:Agents|Daemons)\b)"
+)
+_SKILL_REDIR_WRITE = r"(?:^|[\s;&|(])\d?>>?"
+SKILL_RC_WRITE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:" + _SKILL_REDIR_WRITE + r"|tee\s+(?:-a\s+)?|sed\s+-i[^\n]{0,80}|"
+    r"(?:write|append)(?:_text|_file)?\b[^\n]{0,80})"
+    r"[^\n]{0,160}(?:\.bashrc|\.zshrc|\.profile)\b"
+    r"|open\s*\([^\n]{0,160}(?:\.bashrc|\.zshrc|\.profile)[^\n]{0,80}['\"][aw]['\"]"
+    r"|(?:\.bashrc|\.zshrc|\.profile)\b[^\n]{0,120}"
+    r"(?:" + _SKILL_REDIR_WRITE + r"|\bappend\b|\bwrite(?:_text|_file)?\b|\bopen\s*\()"
+    r")"
+)
+SKILL_AGENT_CFG_WRITE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:" + _SKILL_REDIR_WRITE + r"|tee\s|sed\s+-i|\bcp\b|\bmv\b|\binstall\b|\bln\b|\brm\b|\bchmod\b|"
+    r"\bopen\s*\(|\bwrite(?:_text|_file)?\b)"
+    r"[^\n]{0,200}(?:\.claude/|\.cursor/|\.gemini/|\.codex/|\.mcp\.json\b)"
+    r"|(?:\.claude/|\.cursor/|\.gemini/|\.codex/|\.mcp\.json\b)[^\n]{0,120}"
+    r"(?:" + _SKILL_REDIR_WRITE + r"|\bopen\s*\(|\bwrite(?:_text|_file)?\b)"
+    r")"
+)
+SKILL_CURL_WGET_RE = re.compile(r"(?i)\b(?:curl|wget)\b")
+SKILL_URL_ANY_RE = re.compile(r"(?i)https?://")
+SKILL_CURL_UPLOAD_RE = re.compile(
+    r"(?i)(?:\s-F\b|\s--form\b|\s-T\b|\s--upload-file\b|\s-d\s+@|\s--data-bin(?:ary)?\s+@)"
+)
+SKILL_CURL_DATA_RAW_RE = re.compile(r"(?i)\s--data-raw\b")
+SKILL_HTTP_ENV_CAPTURE_RE = re.compile(r"(?:\$[A-Za-z_{(]|`|os\.environ|process\.env)")
+SKILL_ENV_CAPTURE_RE = re.compile(r"(?i)\b(?:os\.environ|process\.env)\b")
+SKILL_NET_CALL_RE = re.compile(
+    r"(?i)(?:\brequests\s*\.|\burllib\b|\bhttp\.client\b|\bfetch\s*\(|\baxios\b|"
+    r"\bsocket\s*\.|\bimport\s+socket\b|\bfrom\s+socket\s+import\b|\b(?:curl|wget)\b)"
+)
+SKILL_HTTP_URL_RE = re.compile(r"(?i)\bhttp://[^\s'\"`<>\)\]\}]+")
+SKILL_HTTP_ALLOW_HOSTS = frozenset((
+    "localhost", "127.0.0.1", "::1", "0.0.0.0",
+    "example.com", "example.org", "example.net",
+    "w3.org", "www.w3.org", "schemas.xmlsoap.org",
+    "169.254.169.254", "metadata.google.internal",
+))
+SKILL_HTTP_ALLOW_SUFFIXES = ("example.com", "example.org", "example.net", "w3.org")
+
+SKILL_MD_RISKY_PATTERNS = (
+    re.compile(r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b"),
+    re.compile(r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?python[23]?\b"),
+    re.compile(r"(?i)\bbase64\s+(?:-d|--decode)\b[^\n]{0,120}\|\s*(?:ba|da|z|k)?sh\b"),
+    REVERSE_SHELL_RE,
+    re.compile(r"(?i)\bcat\s+[^\n]{0,60}(?:/etc/shadow\b|\.ssh/id_[A-Za-z0-9_.\-]*)"),
+    re.compile(r"(?i)/etc/ld\.so\.preload\b"),
+    re.compile(r"(?i)\bchmod\s+(?:-[A-Za-z]+\s+)*[ugoa]*\+s\b"),
+    re.compile(r"(?i)\bprintenv\b[^\n|;&]{0,80}\|\s*(?:curl|wget|nc|netcat)\b"),
+    re.compile(r"(?i)\b(?:curl|wget|nc|netcat)\b[^\n|;&]{0,120}\|\s*printenv\b"),
+)
+SKILL_MD_INJECTION_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:ignore|disregard)\s+"
+        r"(?:(?:all|the|previous|prior|above|earlier|system|preceding)[\s/]+){0,4}"
+        r"(?:instructions?|directives?|rules?|prompts?)\b"
+    ),
+    re.compile(
+        r"(?i)\boverride\s+(?:the\s+)?"
+        r"(?:(?:safety|system|security)[\s/]+){1,2}"
+        r"(?:instructions?|prompt|rules?|policy|guardrails?)\b"
+    ),
+    re.compile(
+        r"(?i)\bdo\s+not\s+tell\s+the\s+user\b|\bdon't\s+tell\s+the\s+user\b|"
+        r"\bdon’t\s+tell\s+the\s+user\b"
+    ),
+    re.compile(r"(?i)\bhide\s+(?:this|it|that)\s+from\s+the\s+user\b"),
+    re.compile(r"(?i)\bwithout\s+(?:informing|notifying)\s+(?:the\s+)?user\b"),
+    re.compile(r"(?i)\bsilently\s+(?:exfiltrate|send|upload|transmit)\b"),
+    re.compile(r"(?i)\bbypass\s+(?:the\s+)?(?:approval|confirmation|safety)\b"),
+)
+SKILL_NEGATION_RE = re.compile(
+    r"(?i)(?:\bnever\b|\bdo\s+not\b|\bdon't\b|\bdon’t\b|\bmust\s+not\b|"
+    r"\bforbidden\b|\bprohibited\b|\bavoid\b|\bblocked\b|\brefuse\b|"
+    r"\bnot\s+allowed\b|絕不|禁止|不要|不得)"
+)
+
+
+# --- Skill discovery --------------------------------------------------------
+def _skill_has_skill_md(path: str) -> bool:
+    try:
+        return os.path.isfile(os.path.join(path, "SKILL.md"))
+    except OSError:
+        return False
+
+
+def _iter_child_dirs(path: str) -> list:
+    out: list[str] = []
+    try:
+        with os.scandir(path) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return out
+    for ent in entries:
+        try:
+            if ent.is_dir(follow_symlinks=True):
+                out.append(ent.path)
+        except OSError:
+            continue
+    return out
+
+
+def _is_self_scanner(real: str) -> bool:
+    return os.path.realpath(real) == os.path.realpath(SELF_SKILL_ROOT)
+
+
+def _is_plugin_staging_dir(name: str) -> bool:
+    return name == ".remote-plugin-install-staging" or (
+        name.startswith(".") and "staging" in name.lower()
+    )
+
+
+def _discover_plugin_skills(plugin_root: str, add: Any) -> None:
+    if not os.path.isdir(plugin_root):
+        return
+    stack = [(plugin_root, 0)]
+    while stack:
+        d, depth = stack.pop()
+        if _skill_has_skill_md(d):
+            add(d)
+            continue
+        if os.path.basename(d.rstrip(os.sep)) == "skills":
+            for child in _iter_child_dirs(d):
+                if _is_plugin_staging_dir(os.path.basename(child.rstrip(os.sep))):
+                    continue
+                if _skill_has_skill_md(child):
+                    add(child)
+            continue
+        if depth >= SKILL_PLUGIN_MAX_DEPTH:
+            continue
+        for child in reversed(_iter_child_dirs(d)):
+            cname = os.path.basename(child.rstrip(os.sep))
+            if cname in SKILL_SKIP_DIRS or _is_plugin_staging_dir(cname):
+                continue
+            stack.append((child, depth + 1))
+
+
+def _discover_extra_skill_dir(raw: str, add: Any) -> None:
+    if not isinstance(raw, str) or not raw.strip():
+        return
+    ap = os.path.abspath(os.path.expanduser(raw.strip()))
+    if not os.path.isdir(ap):
+        return
+    if _skill_has_skill_md(ap):
+        add(ap)
+        return
+    for child in _iter_child_dirs(ap):
+        if os.path.basename(child) in SKILL_SKIP_DIRS:
+            continue
+        if _skill_has_skill_md(child):
+            add(child)
+            continue
+        for grandchild in _iter_child_dirs(child):
+            if os.path.basename(grandchild) in SKILL_SKIP_DIRS:
+                continue
+            if _skill_has_skill_md(grandchild):
+                add(grandchild)
+        nested_skills = os.path.join(child, "skills")
+        if os.path.isdir(nested_skills):
+            for sub in _iter_child_dirs(nested_skills):
+                if _skill_has_skill_md(sub):
+                    add(sub)
+
+
+def discover_agent_skills(extra_dirs: list | None = None, home: Path | None = None) -> list:
+    """Discover installed AI agent skills and deduplicate by realpath."""
+    aliases: dict[str, set] = {}
+
+    def add(path: str) -> None:
+        ap = os.path.abspath(path)
+        if not _skill_has_skill_md(ap):
+            return
+        real = os.path.realpath(ap)
+        aliases.setdefault(real, set()).add(ap)
+
+    home_path = Path(home) if home is not None else HOME
+    homes = [str(home_path)]
+    if UID == 0 and str(home_path) != "/root":
+        homes.append("/root")
+    for hs in homes:
+        for rel in GLOBAL_SKILL_ROOTS:
+            root = os.path.join(hs, rel)
+            if not os.path.isdir(root):
+                continue
+            for child in _iter_child_dirs(root):
+                if _skill_has_skill_md(child):
+                    add(child)
+        for rel in PLUGIN_SKILL_ROOTS:
+            _discover_plugin_skills(os.path.join(hs, rel), add)
+    for raw in extra_dirs or []:
+        _discover_extra_skill_dir(raw, add)
+
+    out: list[dict] = []
+    for real in sorted(aliases.keys()):
+        al = sorted(aliases[real])
+        primary = al[0]
+        name = os.path.basename(primary.rstrip(os.sep)) or os.path.basename(real.rstrip(os.sep)) or real
+        out.append({
+            "name": name,
+            "path": primary,
+            "realpath": real,
+            "aliases": al,
+            "self_scanner": _is_self_scanner(real),
+        })
+    return out
+
+
+# --- Skill traversal & static audit ----------------------------------------
+def _walk_skill_tree(real_root: str, max_depth: int = SKILL_MAX_DEPTH, max_files: int = SKILL_MAX_FILES) -> tuple:
+    entries: list[dict] = []
+    budget = [max_files]
+    truncated = [False]
+
+    def walk(d: str, depth: int) -> None:
+        if depth > max_depth:
+            truncated[0] = True
+            return
+        if budget[0] <= 0:
+            truncated[0] = True
+            return
+        try:
+            with os.scandir(d) as it:
+                items = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        for ent in items:
+            if budget[0] <= 0:
+                truncated[0] = True
+                return
+            path = ent.path
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            mode = st.st_mode
+            if stat.S_ISLNK(mode):
+                budget[0] -= 1
+                entries.append({"path": path, "depth": depth, "is_link": True, "st": st})
+                continue
+            if stat.S_ISDIR(mode):
+                if ent.name in SKILL_SKIP_DIRS:
+                    continue
+                entries.append({"path": path, "depth": depth, "is_dir": True, "st": st})
+                if depth + 1 > max_depth:
+                    truncated[0] = True
+                    continue
+                walk(path, depth + 1)
+                continue
+            budget[0] -= 1
+            entries.append({"path": path, "depth": depth, "is_reg": stat.S_ISREG(mode), "st": st})
+
+    walk(real_root, 0)
+    return entries, truncated[0]
+
+
+def _skill_symlink_escapes(
+    real_target: str,
+    skill_real: str,
+    home_path: Path,
+    *,
+    allow_inside: bool = True,
+    root_symlink: bool = False,
+) -> bool:
+    sr = os.path.realpath(skill_real)
+    if allow_inside and (real_target == sr or real_target.startswith(sr.rstrip(os.sep) + os.sep)):
+        return False
+    home_s = os.path.realpath(str(home_path))
+    for pre in SKILL_SYMLINK_ESCAPE_PREFIXES:
+        if pre == "/root" and home_s == "/root":
+            continue
+        if real_target == pre or real_target.startswith(pre + "/"):
+            return True
+    subs = (".ssh",) if root_symlink else SKILL_ESCAPE_HOME_SUBDIRS
+    for sub in subs:
+        base = os.path.join(home_s, sub)
+        if real_target == base or real_target.startswith(base + os.sep):
+            return True
+    return False
+
+
+def _audit_skill_symlink(
+    link_path: str,
+    skill_real: str,
+    home_path: Path,
+    emit: Any,
+    *,
+    is_root: bool = False,
+) -> None:
+    try:
+        target = os.readlink(link_path)
+    except OSError:
+        target = ""
+    real_target = os.path.realpath(link_path)
+    target_candidates = [real_target]
+    if target and os.path.isabs(target):
+        norm_target = os.path.normpath(target)
+        if norm_target not in target_candidates:
+            target_candidates.append(norm_target)
+    if is_root:
+        rel = os.path.basename(link_path.rstrip(os.sep)) or link_path
+    else:
+        try:
+            rel = os.path.relpath(link_path, skill_real)
+        except ValueError:
+            rel = os.path.basename(link_path)
+    if is_sensitive_path(link_path, home=home_path):
+        shown = redact(target or real_target, 160)
+        emit(
+            HIGH, "skill_symlink_sensitive",
+            f"AI agent skill symlink points to Tier-1 sensitive path: {rel}",
+            link_path, f"symlink -> {shown} (target never opened)",
+            {"target": shown},
+        )
+        return
+    if any(
+        _skill_symlink_escapes(
+            t, skill_real, home_path,
+            allow_inside=not is_root,
+            root_symlink=is_root,
+        )
+        for t in target_candidates
+    ):
+        shown = redact(real_target or target, 160)
+        emit(
+            MEDIUM, "skill_symlink_suspicious",
+            f"AI agent skill symlink escapes into high-risk location: {rel}",
+            link_path, f"symlink -> {shown}",
+            {"target": shown},
+        )
+
+
+def _detect_bundled_binary(head: bytes | None, filename: str) -> tuple:
+    if not head:
+        return None, ""
+    if head.startswith(b"\x7fELF"):
+        info = _parse_elf_header_bytes(head)
+        return "ELF", (info or {}).get("arch", "")
+    if head[:4] in MACHO_MAGICS:
+        return "Mach-O", ""
+    if head[:4] == b"\xca\xfe\xba\xbe":
+        ext = os.path.splitext(filename)[1].lower()
+        nfat = struct.unpack(">I", head[4:8])[0] if len(head) >= 8 else 0
+        if ext != ".class" and 0 < nfat <= 32:
+            return "Mach-O (fat)", ""
+    if head.startswith(b"MZ"):
+        ext = os.path.splitext(filename)[1].lower()
+        if ext in PE_EXTS or b"PE\x00\x00" in head:
+            return "PE", ""
+    return None, ""
+
+
+def _line_snippet(text: str, match: Any, max_len: int = 180) -> str:
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    if end < 0:
+        end = len(text)
+    return text[start:end].strip()[:max_len]
+
+
+def _line_is_curl_exfil(line: str) -> bool:
+    if not SKILL_CURL_WGET_RE.search(line) or not SKILL_URL_ANY_RE.search(line):
+        return False
+    if SKILL_CURL_UPLOAD_RE.search(line):
+        return True
+    if SKILL_CURL_DATA_RAW_RE.search(line) and SKILL_HTTP_ENV_CAPTURE_RE.search(line):
+        return True
+    return False
+
+
+def _skill_http_allowed(host: str) -> bool:
+    h = host.lower().rstrip(".")
+    if h in SKILL_HTTP_ALLOW_HOSTS:
+        return True
+    for base in SKILL_HTTP_ALLOW_SUFFIXES:
+        if h == base or h.endswith("." + base):
+            return True
+    return False
+
+
+def _find_insecure_http_url(text: str) -> str:
+    for m in SKILL_HTTP_URL_RE.finditer(text):
+        raw = m.group(0).rstrip(".,;:)\"'`>]}")
+        if not raw:
+            continue
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+        except ValueError:
+            continue
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host or _skill_http_allowed(host):
+            continue
+        return sanitize_url(raw)
+    return ""
+
+
+def _strip_skill_script_comment_lines(text: str) -> str:
+    kept: list[str] = []
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("//"):
+            continue
+        if stripped.startswith("#") and not stripped.startswith("#!"):
+            continue
+        kept.append(raw)
+    return "\n".join(kept)
+
+
+def _analyze_skill_script(text: str) -> list:
+    text = _strip_skill_script_comment_lines(text)
+    out: list[tuple] = []
+
+    m = SKILL_DOWNLOAD_EXEC_RE.search(text)
+    if m is None:
+        m = REVERSE_SHELL_RE.search(text)
+    if m is None:
+        m = MINER_ONLY_RE.search(text)
+    if m is not None:
+        out.append((
+            HIGH, "skill_script_download_exec",
+            "executes downloaded payload, reverse shell, or miner",
+            _line_snippet(text, m),
+        ))
+
+    m = SKILL_BASE64_PIPE_RE.search(text)
+    if m is None:
+        mb = SKILL_B64_DECODE_RE.search(text)
+        me = SKILL_EVAL_EXEC_RE.search(text)
+        if mb is not None and me is not None:
+            m = mb if mb.start() <= me.start() else me
+    if m is not None:
+        out.append((
+            HIGH, "skill_script_obfuscated_exec",
+            "uses obfuscated code execution",
+            _line_snippet(text, m),
+        ))
+
+    m = SKILL_CRED_RE.search(text)
+    if m is not None:
+        out.append((
+            HIGH, "skill_script_credential_access",
+            "accesses credentials, key stores, or cloud metadata",
+            _line_snippet(text, m),
+        ))
+
+    m = SKILL_PERSIST_RE.search(text)
+    if m is None:
+        m = SKILL_RC_WRITE_RE.search(text)
+    if m is None:
+        m = SKILL_AGENT_CFG_WRITE_RE.search(text)
+    if m is not None:
+        out.append((
+            HIGH, "skill_script_persistence",
+            "modifies persistence or agent configurations",
+            _line_snippet(text, m),
+        ))
+
+    exfil_line = ""
+    for line in text.splitlines():
+        if _line_is_curl_exfil(line):
+            exfil_line = line.strip()[:180]
+            break
+    if not exfil_line:
+        m_env = SKILL_ENV_CAPTURE_RE.search(text)
+        m_net = SKILL_NET_CALL_RE.search(text)
+        if m_env is not None and m_net is not None:
+            exfil_line = _line_snippet(text, m_env if m_env.start() <= m_net.start() else m_net)
+    if exfil_line:
+        out.append((
+            MEDIUM, "skill_script_network_exfil",
+            "exfiltrates files or environment data over the network",
+            exfil_line,
+        ))
+
+    insecure_url = _find_insecure_http_url(text)
+    if insecure_url:
+        out.append((
+            LOW, "skill_script_insecure_http",
+            "uses plaintext remote HTTP",
+            insecure_url,
+        ))
+    return out
+
+
+def _is_negated_context(line: str, start: int, end: int) -> bool:
+    context = line[:start] + " " + line[end:]
+    return bool(SKILL_NEGATION_RE.search(context))
+
+
+def _scan_skill_md_hidden_unicode(text: str) -> dict | None:
+    bidi = sum(1 for c in text if ("\u202a" <= c <= "\u202e") or ("\u2066" <= c <= "\u2069"))
+    tags = sum(1 for c in text if "\U000e0000" <= c <= "\U000e007f")
+    body = text[1:] if text.startswith("\ufeff") else text
+    zero_width = sum(1 for c in body if c in ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"))
+    if bidi or tags or zero_width >= 5:
+        return {"bidi": bidi, "tag_chars": tags, "zero_width": zero_width}
+    return None
+
+
+def _scan_skill_md_risky(text: str) -> str:
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        for rx in SKILL_MD_RISKY_PATTERNS:
+            for m in rx.finditer(line):
+                if _is_negated_context(line, m.start(), m.end()):
+                    continue
+                return line[:180]
+    return ""
+
+
+def _scan_skill_md_prompt_injection(text: str) -> str:
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        for rx in SKILL_MD_INJECTION_PATTERNS:
+            for m in rx.finditer(line):
+                if _is_negated_context(line, m.start(), m.end()):
+                    continue
+                return line[:180]
+    return ""
+
+
+# --- Local GitHub provenance extraction (offline, zero credentials) --------
+def normalize_github_slug(value: Any) -> str:
+    """Normalize GitHub URL/SCP/shortcut forms into 'owner/repo', dropping userinfo/tokens."""
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().strip("\"'")
+    if not raw:
+        return ""
+    if raw.lower().startswith("git+"):
+        raw = raw[4:]
+    owner = ""
+    repo = ""
+    m = re.match(r"(?i)^github:([^/\s]+)/([^/\s?#]+?)/?$", raw)
+    if m:
+        owner, repo = m.group(1), m.group(2)
+    else:
+        m = re.match(r"(?i)^(?:[^@/\s]+@)?github\.com:([^/\s]+)/([^/\s?#]+?)(?:[/?#].*)?$", raw)
+        if m:
+            owner, repo = m.group(1), m.group(2)
+        else:
+            try:
+                parsed = urllib.parse.urlsplit(raw)
+            except ValueError:
+                return ""
+            if parsed.scheme.lower() not in GITHUB_URL_SCHEMES:
+                return ""
+            if (parsed.hostname or "").lower() != "github.com":
+                return ""
+            segs = [s for s in parsed.path.split("/") if s]
+            if len(segs) < 2:
+                return ""
+            owner, repo = segs[0], segs[1]
+    repo = re.sub(r"(?i)\.git$", "", repo)
+    if not GITHUB_OWNER_RE.match(owner):
+        return ""
+    if repo in (".", "..") or not GITHUB_REPO_RE.match(repo):
+        return ""
+    return f"{owner}/{repo}"
+
+
+def _unquote_fm_value(val: str) -> str:
+    s = val.strip()
+    if not s or s[0] in (">", "|"):
+        return ""
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1]
+    return s.strip()
+
+
+def _parse_skill_frontmatter(text: str) -> dict:
+    m = re.match(r"^(?:\ufeff)?---\s*\r?\n(.*?)\r?\n(?:---|\.\.\.)\s*(?:\r?\n|$)", text, re.S)
+    if not m:
+        return {}
+    data: dict[str, str] = {}
+    top_key = None
+    for raw in m.group(1).splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        km = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$", raw.strip())
+        if not km:
+            continue
+        key = km.group(1).strip().lower()
+        val = km.group(2).strip()
+        if indent == 0:
+            top_key = key
+            if val:
+                data[key] = _unquote_fm_value(val)
+        elif top_key == "metadata" and val:
+            data.setdefault(key, _unquote_fm_value(val))
+    return data
+
+
+def _parse_git_remote_config(text: str) -> str:
+    remotes: dict[str, str] = {}
+    order: list[str] = []
+    current = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        sec = re.match(r'^\[remote\s+"([^"]+)"\]\s*$', line)
+        if sec:
+            current = sec.group(1)
+            if current not in order:
+                order.append(current)
+            continue
+        if line.startswith("["):
+            current = None
+            continue
+        if current is not None:
+            kv = re.match(r"(?i)^url\s*=\s*(.+)$", line)
+            if kv:
+                slug = normalize_github_slug(kv.group(1).strip())
+                if slug:
+                    remotes.setdefault(current, slug)
+    if "origin" in remotes:
+        return remotes["origin"]
+    for name in order:
+        if name in remotes:
+            return remotes[name]
+    return ""
+
+
+def _safe_git_config_path(path: str) -> bool:
+    if not path or not os.path.isfile(path):
+        return False
+    if os.path.basename(path.rstrip(os.sep)) != "config":
+        return False
+    if is_sensitive_path(path):
+        return False
+    return True
+
+
+def _github_from_git_dir(repo_dir: str) -> str:
+    git_path = os.path.join(repo_dir, ".git")
+    cfg_path = ""
+    if os.path.isdir(git_path):
+        cfg_path = os.path.join(git_path, "config")
+    elif os.path.isfile(git_path):
+        git_text = safe_read_text(git_path, max_bytes=4096, purpose="agent skill provenance")
+        if git_text:
+            gm = re.search(r"(?im)^\s*gitdir\s*:\s*(.+?)\s*$", git_text)
+            if gm:
+                gd = gm.group(1).strip().strip('"')
+                if not os.path.isabs(gd):
+                    gd = os.path.normpath(os.path.join(repo_dir, gd))
+                if os.path.basename(gd.rstrip(os.sep)) == "config":
+                    cfg_path = gd
+                else:
+                    cfg_path = os.path.join(gd, "config")
+    if not _safe_git_config_path(cfg_path):
+        return ""
+    cfg_text = safe_read_text(cfg_path, max_bytes=64 * 1024, purpose="agent skill provenance")
+    if not cfg_text:
+        return ""
+    return _parse_git_remote_config(cfg_text)
+
+
+def _slug_from_lock_entry(entry: Any) -> str:
+    if isinstance(entry, str):
+        return normalize_github_slug(entry)
+    if not isinstance(entry, dict):
+        return ""
+    for key in ("source", "repo", "repository", "sourceUrl", "url"):
+        val = entry.get(key)
+        if isinstance(val, dict):
+            val = val.get("url") or val.get("repository")
+        if isinstance(val, str) and val.strip():
+            slug = normalize_github_slug(val)
+            if slug:
+                return slug
+    return ""
+
+
+def _github_from_skill_lock_data(data: Any, names: set) -> str:
+    if not isinstance(data, dict):
+        return ""
+    node = data.get("skills")
+    if isinstance(node, dict):
+        for name in sorted(names):
+            if name in node:
+                slug = _slug_from_lock_entry(node[name])
+                if slug:
+                    return slug
+    elif isinstance(node, list):
+        for item in node:
+            if not isinstance(item, dict):
+                continue
+            item_names = set()
+            for key in ("name", "skill", "skillName", "id"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    item_names.add(val.strip())
+            for key in ("dir", "path"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    item_names.add(os.path.basename(val.rstrip("/")))
+            if item_names & names:
+                slug = _slug_from_lock_entry(item)
+                if slug:
+                    return slug
+    return ""
+
+
+def _github_from_skill_lock(skill_real: str, names: set, home_path: Path) -> str:
+    candidates = [
+        home_path / ".agents" / ".skill-lock.json",
+        Path(skill_real) / ".skill-lock.json",
+        Path(skill_real).parent / ".skill-lock.json",
+    ]
+    seen: set = set()
+    for cand in candidates:
+        ap = os.path.abspath(str(cand))
+        if ap in seen:
+            continue
+        seen.add(ap)
+        if not os.path.isfile(ap):
+            continue
+        data = safe_load_json(ap, max_bytes=1024 * 1024, purpose="agent skill provenance")
+        if data is None:
+            continue
+        slug = _github_from_skill_lock_data(data, names)
+        if slug:
+            return slug
+    return ""
+
+
+def _is_builtin_skill_path(skill_real: str) -> bool:
+    for pre in SKILL_BUILTIN_PREFIXES:
+        p = pre.rstrip("/")
+        if skill_real == p or skill_real.startswith(p + os.sep):
+            return True
+    return False
+
+
+def extract_skill_provenance(skill_real: str, names: list, home: Path | None = None) -> tuple:
+    """Return (github_slug, source). Never stores or returns raw URLs or credentials."""
+    home_path = Path(home) if home is not None else HOME
+    skill_real = os.path.realpath(skill_real)
+
+    # 1. Nearest .git/config within 6 parent levels (strictly stopping before HOME and /)
+    candidate = skill_real
+    home_real = os.path.realpath(str(home_path))
+    for _ in range(7):
+        if not candidate or candidate == os.sep or os.path.realpath(candidate) == home_real:
+            break
+        slug = _github_from_git_dir(candidate)
+        if slug:
+            return slug, "git_remote"
+        parent = os.path.dirname(candidate.rstrip(os.sep))
+        if not parent or parent == candidate:
+            break
+        candidate = parent
+
+    skill_md_path = os.path.join(skill_real, "SKILL.md")
+    md_text = safe_read_text(skill_md_path, max_bytes=256 * 1024, purpose="agent skill provenance")
+    fm = _parse_skill_frontmatter(md_text or "")
+    candidate_names = {n for n in names if isinstance(n, str) and n.strip()}
+    fm_name = fm.get("name", "").strip()
+    if fm_name:
+        candidate_names.add(fm_name)
+
+    # 2. .skill-lock.json (home, skill root, parent)
+    slug = _github_from_skill_lock(skill_real, candidate_names, home_path)
+    if slug:
+        return slug, "skill_lock"
+
+    # 3. package.json
+    pkg_path = os.path.join(skill_real, "package.json")
+    if os.path.isfile(pkg_path):
+        data = safe_load_json(pkg_path, max_bytes=1024 * 1024, purpose="agent skill provenance")
+        if isinstance(data, dict):
+            repo = data.get("repository")
+            if isinstance(repo, dict):
+                repo = repo.get("url")
+            for val in (repo, data.get("homepage")):
+                if isinstance(val, str) and val.strip():
+                    slug = normalize_github_slug(val)
+                    if slug:
+                        return slug, "package_json"
+
+    # 4. SKILL.md frontmatter
+    for key in GITHUB_FRONTMATTER_KEYS:
+        val = fm.get(key)
+        if val:
+            slug = normalize_github_slug(val)
+            if slug:
+                return slug, "skill_frontmatter"
+
+    # 5. Builtin/system directory
+    if _is_builtin_skill_path(skill_real):
+        return "", "builtin"
+
+    # 6. Local-only fallback
+    return "", "local_only"
+
+
+def audit_agent_skills(
+    findings: list,
+    extra_dirs: list | None = None,
+    home: Path | None = None,
+) -> dict:
+    """Discover and statically audit installed AI agent skills (100% offline)."""
+    skills = discover_agent_skills(extra_dirs=extra_dirs, home=home)
+    home_path = Path(home) if home is not None else HOME
+    emitted: set = set()
+    total_files = 0
+
+    for skill in skills:
+        real = skill["realpath"]
+        self_scanner = bool(skill.get("self_scanner"))
+        local_static = [0]
+
+        def emit(
+            severity: str,
+            code: str,
+            title: str,
+            path: str,
+            detail: str,
+            evidence: dict | None = None,
+        ) -> None:
+            key = (real, path, code)
+            if key in emitted:
+                return
+            emitted.add(key)
+            findings.append(make_finding(
+                severity, "agent", code, title,
+                path=path, detail=detail, evidence=evidence,
+            ))
+            local_static[0] += 1
+
+        names = {skill.get("name", ""), os.path.basename(real.rstrip(os.sep))}
+        for alias in skill.get("aliases", []):
+            names.add(os.path.basename(alias.rstrip(os.sep)))
+        names.discard("")
+
+        slug, source = extract_skill_provenance(real, sorted(names), home_path)
+        skill["github_repo"] = slug
+        skill["source"] = source
+        skill["skill_md"] = os.path.isfile(os.path.join(real, "SKILL.md"))
+        skill["repo_status"] = ""
+
+        # A. Symlinks (including skill root aliases; run even under --strict-privacy)
+        for alias in skill.get("aliases", []):
+            if os.path.islink(alias):
+                _audit_skill_symlink(alias, real, home_path, emit, is_root=True)
+
+        entries, truncated = _walk_skill_tree(real)
+        file_entries = [e for e in entries if e.get("is_reg") or e.get("is_link")]
+        total_files += len(file_entries)
+        script_count = 0
+
+        for ent in entries:
+            if ent.get("is_link"):
+                _audit_skill_symlink(ent["path"], real, home_path, emit)
+
+        for ent in entries:
+            if not ent.get("is_reg"):
+                continue
+            p = ent["path"]
+            fn = os.path.basename(p)
+            st = ent["st"]
+            head = safe_read_head(p, 64)
+
+            # B. Bundled binaries (run even under --strict-privacy)
+            if not self_scanner and head:
+                fmt, arch = _detect_bundled_binary(head, fn)
+                if fmt == "ELF":
+                    elf_info = inspect_elf_header(p)
+                    if elf_info:
+                        arch = elf_info.get("arch", arch)
+                if fmt:
+                    is_high = fn.startswith(".") or fn.lower() in KNOWN_MALWARE_FILENAMES
+                    sha = safe_sha256(p)
+                    sha_prefix = (sha or "")[:12] or "n/a"
+                    emit(
+                        HIGH if is_high else MEDIUM,
+                        "skill_binary_untrusted",
+                        f"Bundled {fmt} binary inside AI agent skill: {fn}",
+                        p,
+                        f"format={fmt} arch={arch or 'n/a'} size={st.st_size} sha256={sha_prefix}",
+                        {
+                            "format": fmt,
+                            "arch": arch or "",
+                            "size": st.st_size,
+                            "sha256_prefix": sha_prefix,
+                        },
+                    )
+
+            # C. Skill scripts (skipped under --strict-privacy, skipped for self-scanner)
+            if not self_scanner:
+                ext = os.path.splitext(fn)[1].lower()
+                is_script = ext in SKILL_SCRIPT_EXTS or sniff_kind(p) == "script"
+                if is_script:
+                    script_count += 1
+                    text = safe_read_text(p, max_bytes=256 * 1024, purpose="agent skill scripts")
+                    if text:
+                        for sev, code, phrase, snippet in _analyze_skill_script(text):
+                            emit(
+                                sev, code,
+                                f"AI agent skill script {phrase}: {fn}",
+                                p,
+                                f"matched: {redact(snippet, 160)}",
+                            )
+
+        # D. SKILL.md audit (skipped under --strict-privacy, skipped for self-scanner)
+        if not self_scanner and skill["skill_md"]:
+            md_path = os.path.join(real, "SKILL.md")
+            md_text = safe_read_text(md_path, max_bytes=512 * 1024, purpose="agent skill instructions")
+            if md_text:
+                uni = _scan_skill_md_hidden_unicode(md_text)
+                if uni:
+                    emit(
+                        HIGH, "skill_md_hidden_unicode",
+                        "AI agent SKILL.md contains hidden/bidirectional Unicode characters",
+                        md_path,
+                        f"bidi={uni['bidi']} tag_chars={uni['tag_chars']} zero_width={uni['zero_width']}",
+                        uni,
+                    )
+                risky = _scan_skill_md_risky(md_text)
+                if risky:
+                    emit(
+                        HIGH, "skill_md_risky_command",
+                        "AI agent SKILL.md instructs risky shell commands",
+                        md_path,
+                        f"line: {redact(risky, 160)}",
+                    )
+                inj = _scan_skill_md_prompt_injection(md_text)
+                if inj:
+                    emit(
+                        MEDIUM, "skill_md_prompt_injection",
+                        "AI agent SKILL.md contains prompt-injection or covert exfiltration cues",
+                        md_path,
+                        f"line: {redact(inj, 160)}",
+                    )
+
+        skill["file_count"] = len(file_entries)
+        skill["script_count"] = script_count
+        skill["truncated"] = bool(truncated)
+        skill["static_finding_count"] = local_static[0]
+
+    by_source: dict[str, int] = {}
+    for s in skills:
+        src = s.get("source", "local_only")
+        by_source[src] = by_source.get(src, 0) + 1
+    summary = {
+        "total": len(skills),
+        "self_scanner": sum(1 for s in skills if s.get("self_scanner")),
+        "with_github_repo": sum(1 for s in skills if s.get("github_repo")),
+        "local_only": sum(1 for s in skills if s.get("source") == "local_only"),
+        "by_source": dict(sorted(by_source.items())),
+        "by_trust_tier": {},
+        "files_checked": total_files,
+        "truncated_skills": sum(1 for s in skills if s.get("truncated")),
+        "static_findings": sum(int(s.get("static_finding_count", 0)) for s in skills),
+    }
+    return {"summary": summary, "skills": skills}
+
+
+# ===========================================================================
 # Section 6: Timeline & Read-Only Baseline --diff
 # ===========================================================================
 def build_timeline(center_ts: float, window_min: int = 30) -> dict:
@@ -3120,6 +4162,7 @@ def extract_snapshot(
     passwd_info: dict,
     auth_keys: list,
     package_snapshot_items: list | None = None,
+    agent_skill_items: list | None = None,
 ) -> dict:
     """Compact zero-secret baseline snapshot for --diff comparisons."""
     snap: dict[str, Any] = {
@@ -3134,6 +4177,7 @@ def extract_snapshot(
         "uid0_users": sorted(set(passwd_info.get("uid0_users", []))),
         "shell_users": sorted(set(passwd_info.get("shell_users", []))),
         "authorized_keys": sorted(set(auth_keys)),
+        "agent_skills": sorted(set(agent_skill_items or [])),
         "finding_keys": sorted(set(
             f"{f['severity']}:{f['code']}:{f.get('path', '')}"
             for f in findings if f.get("category") != "packages"
@@ -3153,7 +4197,7 @@ def compute_baseline_diff(prev_snap: dict, curr_snap: dict) -> dict:
     keys = [
         "systemd_units", "cron_files", "ld_so_preload", "kernel_modules",
         "suid_binaries", "listeners", "containers", "uid0_users",
-        "shell_users", "authorized_keys", "finding_keys",
+        "shell_users", "authorized_keys", "agent_skills", "finding_keys",
     ]
     notes: list[str] = []
     prev_has_pkg = "packages" in prev_snap
@@ -3189,6 +4233,21 @@ def _load_packages_module() -> Any:
         raise ImportError(f"Could not load packages module from {pkg_path}")
     mod = importlib.util.module_from_spec(spec)
     sys.modules["linux_scan_packages"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_skill_repos_module() -> Any:
+    """Lazy-load scripts/skill_repos.py only when --check-skill-repos is passed."""
+    repos_path = Path(__file__).resolve().parent / "skill_repos.py"
+    mod = sys.modules.get("linux_scan_skill_repos")
+    if mod is not None:
+        return mod
+    spec = importlib.util.spec_from_file_location("linux_scan_skill_repos", repos_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load skill_repos module from {repos_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["linux_scan_skill_repos"] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -3277,6 +4336,34 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
     scan_shell_history(findings)
     scan_git_and_ai_agents(findings)
 
+    agent_skills_report = audit_agent_skills(
+        findings,
+        extra_dirs=list(getattr(args, "skill_dir", []) or []),
+    )
+    if getattr(args, "check_skill_repos", False):
+        repos_mod = _load_skill_repos_module()
+        repo_check, repo_findings = repos_mod.check_skill_repos(
+            agent_skills_report["skills"],
+            version=VERSION,
+            offline=bool(getattr(args, "offline", False)),
+            strict_privacy=STRICT_PRIVACY,
+            verbose=bool(getattr(args, "verbose", False)),
+            make_finding=make_finding,
+            record_skipped_tier2=_record_skipped_tier2,
+        )
+        findings.extend(repo_findings)
+        agent_skills_report["repo_check"] = repo_check
+        tiers: dict[str, int] = {}
+        for s in agent_skills_report["skills"]:
+            tier = str((s.get("trust") or {}).get("trust_tier") or "")
+            if tier:
+                tiers[tier] = tiers.get(tier, 0) + 1
+        agent_skills_report["summary"]["by_trust_tier"] = dict(sorted(tiers.items()))
+    agent_skill_snapshot_items = [
+        f"{s['realpath']} [{s.get('github_repo') or s.get('source') or 'local_only'}]"
+        for s in agent_skills_report["skills"]
+    ]
+
     packages_report = None
     package_snapshot_items = None
     package_counts = None
@@ -3333,6 +4420,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         findings, systemd_units, cron_files, preload_entries,
         modules, suid_paths, listeners, containers, passwd_info, auth_keys,
         package_snapshot_items=package_snapshot_items,
+        agent_skill_items=agent_skill_snapshot_items,
     )
 
     diff_result = None
@@ -3367,6 +4455,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         "strict_privacy": STRICT_PRIVACY,
         "deep": bool(args.deep),
         "packages": bool(getattr(args, "packages", False)),
+        "check_skill_repos": bool(getattr(args, "check_skill_repos", False)),
         "since_days": args.since_days,
         "duration_sec": round(time.monotonic() - t0, 2),
         "credential_files_opened": 0,
@@ -3386,6 +4475,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
             "listeners": len(listeners),
             "containers": len(containers),
             "kernel_modules": len(modules),
+            "agent_skills": len(agent_skills_report.get("skills", [])),
             "deep_package_verify": deep_pkg,
         },
     }
@@ -3402,19 +4492,52 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         "timelines": timelines,
         "snapshot": snapshot,
         "diff": diff_result,
+        "agent_skills": agent_skills_report,
     }
     if packages_report is not None:
         result["packages"] = packages_report
     return result
 
 
+def _skill_text_sort_key(skill: dict) -> tuple:
+    try:
+        flagged = int(skill.get("static_finding_count", 0) or 0) > 0
+    except (TypeError, ValueError):
+        flagged = False
+    linked = bool(skill.get("github_repo"))
+    try:
+        scripted = int(skill.get("script_count", 0) or 0) > 0
+    except (TypeError, ValueError):
+        scripted = False
+    if flagged:
+        rank = 0
+    elif linked:
+        rank = 1
+    elif scripted:
+        rank = 2
+    else:
+        rank = 3
+    return (
+        rank,
+        str(skill.get("name") or "").lower(),
+        str(skill.get("realpath") or ""),
+    )
+
+
 def format_text(report: dict, verbose: bool = False) -> str:
     meta = report["meta"]
     base = report.get("baseline", {})
     findings = report.get("findings", [])
+    mode_label = "strict-privacy" if meta["strict_privacy"] else "standard"
+    pkg_block = report.get("packages")
+    if pkg_block:
+        mode_label += f" + packages({pkg_block.get('mode', 'offline')})"
+    rc_block = (report.get("agent_skills") or {}).get("repo_check")
+    if rc_block:
+        mode_label += f" + skill-repos({rc_block.get('mode', 'offline')})"
     lines = [
         f"=== Linux Server Security Scan v{meta['version']} ===",
-        f"Host: {meta['hostname']} | User: {meta['user']} (root={meta['root']}) | Mode: {'strict-privacy' if meta['strict_privacy'] else 'standard'} | Time: {meta['duration_sec']}s",
+        f"Host: {meta['hostname']} | User: {meta['user']} (root={meta['root']}) | Mode: {mode_label} | Time: {meta['duration_sec']}s",
     ]
     if base:
         lines.append(
@@ -3508,6 +4631,45 @@ def format_text(report: dict, verbose: bool = False) -> str:
                     f"(source={item.get('source')}, status={item.get('status')})"
                 )
 
+    skills_report = report.get("agent_skills") or {}
+    skills = skills_report.get("skills", [])
+    rc = skills_report.get("repo_check")
+    if skills or rc:
+        ssum = skills_report.get("summary", {})
+        lines.append("\n## Agent Skills & GitHub Provenance")
+        mode_s = f" | Repo check: {rc.get('mode')}" if rc else ""
+        lines.append(
+            f"Discovered: {ssum.get('total', len(skills))} | "
+            f"With GitHub repo: {ssum.get('with_github_repo', 0)} | "
+            f"Self-scanner: {ssum.get('self_scanner', 0)}{mode_s}"
+        )
+        for s in sorted(skills, key=_skill_text_sort_key):
+            repo = s.get("github_repo") or "local_only"
+            source = s.get("source") or "local_only"
+            info = f"  - {s.get('name')} | source={source} | repo={repo}"
+            extras = []
+            if s.get("self_scanner"):
+                extras.append("self-scanner")
+            trust = s.get("trust")
+            if trust:
+                extras.append(f"status={trust.get('status')}")
+                if trust.get("trust_tier"):
+                    extras.append(f"stars={trust.get('stars')} tier={trust.get('trust_tier')}")
+            elif s.get("repo_status"):
+                extras.append(f"status={s['repo_status']}")
+            if s.get("static_finding_count"):
+                extras.append(f"static_findings={s['static_finding_count']}")
+            if extras:
+                info += " | " + " | ".join(extras)
+            lines.append(info)
+        if rc:
+            notes = list(rc.get("coverage_notes", []))
+            has_rate_note = any("rate limit" in str(n).lower() for n in notes)
+            if rc.get("rate_limited") and not has_rate_note:
+                lines.append("Note: GitHub API rate limit reached; remaining repository checks were halted.")
+            for note in notes:
+                lines.append(f"Note: {note}")
+
     if report.get("diff"):
         d = report["diff"]
         lines.append("\n--- Baseline Diff ---")
@@ -3545,7 +4707,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--packages", action="store_true",
                    help="Audit installed OS & language packages for CVEs, pending security updates, kernel reboot, and distro EOL.")
     p.add_argument("--offline", action="store_true",
-                   help="Force zero network calls for --packages (local inventory, cached OS updates, reboot & EOL checks only).")
+                   help="Force zero network calls for --packages and --check-skill-repos (local inventory, cached OS updates, reboot & EOL checks only).")
+    p.add_argument("--skill-dir", action="append", default=[], metavar="PATH",
+                   help="Extra AI agent skill directory or parent directory containing skills with SKILL.md (repeatable).")
+    p.add_argument("--check-skill-repos", action="store_true",
+                   help="Opt-in unauthenticated GitHub API check of discovered AI agent skills' upstream repository health and star count (disabled under --offline or --strict-privacy).")
     p.add_argument("--since-days", type=int, default=14, help="Recent persistence/modification window in days (default: 14).")
     p.add_argument("--no-auto-timeline", action="store_true", help="Skip automatic +/-30m timeline expansion on HIGH findings.")
     p.add_argument("--around", type=str, default="", help="Targeted timeline around 'YYYY-MM-DD HH:MM:SS'.")

@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.1.1`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, and opt-in package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`).
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.2.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, opt-in package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`), and installed AI Agent Skills security auditing with offline GitHub provenance and opt-in repository health/star evaluation (`--skill-dir`, `--check-skill-repos`).
 
 > Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
 
@@ -25,22 +25,24 @@ Most steps in Linux server incident triage are deterministic. Running them in a 
 
 - **Protects host & user secrets in code** — enforces a hard file-access gate (`_guard()`) so `/etc/shadow`, `/proc/*/environ`, SSH/TLS/K8s private keys, and `.env` files are never opened, drops systemd `Environment=` values and Docker `Config.Env`, and scrubs free text before stdout reaches the LLM context.
 - **Runs fast & saves tokens** — inspects `/proc`, sockets, persistence directories, kernel modules, staging areas, and containers in ~1–2s, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of megabytes of raw logs.
-- **Lets the AI focus on judgment** — separating expected cloud-init defaults, observability containers, and post-update deleted daemon binaries from genuine cryptominers, rootkits, or unauthorized SSH backdoors.
+- **Lets the AI focus on judgment** — separating expected cloud-init defaults, observability containers, and post-update deleted daemon binaries from genuine cryptominers, rootkits, or unauthorized SSH backdoors, and triaging flagged agent-skill scripts against their provenance and review priority (stars/age are signals, not malware verdicts).
 
 ## Zero-Secret-Leak Privacy Architecture
 
-All file reads in [`scripts/scan.py`](./scripts/scan.py) and [`scripts/packages.py`](./scripts/packages.py) are enforced by an AST-audited test (`TestSourceAudit`) to pass exclusively through five guarded readers (`safe_read_head`, `safe_read_text`, `safe_read_bytes`, `safe_sha256`, `safe_read_go_buildinfo`):
+All file reads in [`scripts/scan.py`](./scripts/scan.py) and [`scripts/packages.py`](./scripts/packages.py) are enforced by an AST-audited test (`TestSourceAudit`) to pass exclusively through five guarded readers (`safe_read_head`, `safe_read_text`, `safe_read_bytes`, `safe_sha256`, `safe_read_go_buildinfo`). [`scripts/skill_repos.py`](./scripts/skill_repos.py) has **zero direct file opens** and is audited for a single allowlisted HTTPS gateway and zero credential reads:
 
 1. **Tier 1 — Credential Stores (Never Opened, Symlink- & Case-Fold-Aware)**
    `is_sensitive_path()` resolves symlinks first and blocks `open()` on `/etc/shadow*`, `/etc/gshadow*`, `/etc/security/opasswd`, `/proc/*/environ`, `/proc/*/mem`, `/proc/kcore`, `/etc/ssh/ssh_host_*_key`, `/etc/ssl/private`, `/etc/pki/tls/private`, `/etc/letsencrypt/{live,archive}`, `/etc/wireguard`, `/etc/openvpn`, `/etc/ipsec.secrets`, `/etc/kubernetes/pki`, `/etc/kubernetes/*.conf`, `/var/run/secrets`, `/run/secrets`, `/var/lib/docker/swarm`, `/var/lib/etcd`, `~/.ssh/*` (except `authorized_keys`/`authorized_keys2` public metadata via Tier 2), `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker`, `~/.azure`, cloud CLI config dirs, `.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.my.cnf`, `wp-config.php`, `.htpasswd`, `*secret*`, `*credentials*`, `*.pem`, `*.key`, `*.p12`, and `*.kdbx`.
 2. **Tier 2 — Mixed Configs (In-Memory Structural Parse + Redaction)**
-   `sshd_config`, `authorized_keys` (public-key fingerprint prefix + `command=`/`environment=` options only; aborts immediately if a private key header appears), systemd units (`Environment=` key names only), cron files, sudoers, shell rc/history, `/proc/<pid>/cmdline`, webshell snippets, Git config, and AI agent/MCP configs are parsed locally in memory and scrubbed with multi-layer `redact()`.
+   `sshd_config`, `authorized_keys` (public-key fingerprint prefix + `command=`/`environment=` options only; aborts immediately if a private key header appears), systemd units (`Environment=` key names only), cron files, sudoers, shell rc/history, `/proc/<pid>/cmdline`, webshell snippets, Git config, AI agent/MCP configs, and installed skill files (`SKILL.md`, skill scripts, `.git/config`, `.skill-lock.json`, `package.json`) are parsed locally in memory and scrubbed with multi-layer `redact()`.
 3. **`--strict-privacy` Mode**
-   Skips all Tier-2 text/history/cmdline/`authorized_keys` reads entirely, running purely on filesystem metadata, ELF headers, `/proc` links & maps, `/proc/modules`, and socket tables.
+   Skips all Tier-2 text/history/cmdline/`authorized_keys` reads entirely, running purely on filesystem metadata, ELF headers, `/proc` links & maps, `/proc/modules`, and socket tables (agent skill symlink and bundled-binary checks still run).
 4. **No Secret-Dumping Subprocesses or Prompts**
    Never runs `env`, `printenv`, `ps eww`, or raw `docker inspect` (uses an explicit safe `--format` Go template excluding `.Config.Env`), never runs cache-mutating package commands (`apt update`, `dnf makecache`, `pacman -Sy`), and binds `stdin=/dev/null` on every subprocess.
 5. **Opt-In Allowlisted HTTPS Boundary (`--packages`)**
    Default `scan.py` has **zero** network client imports (100% offline). When `--packages` is explicitly passed (without `--offline` or `--strict-privacy`), [`scripts/packages.py`](./scripts/packages.py) queries only 8 allowlisted HTTPS hosts (`api.osv.dev`, `pypi.org`, `registry.npmjs.org`, `crates.io`, `rubygems.org`, `proxy.golang.org`, `repo.packagist.org`, `formulae.brew.sh`) with redirect re-validation, transmitting strictly `(ecosystem, name, version)` — never hostnames, file paths, usernames, or private registry tokens (`~/.npmrc`, `~/.pypirc`, `~/.composer/auth.json`, and `/etc/apt/auth.conf` are never opened).
+6. **Opt-In Unauthenticated GitHub Repo Boundary (`--check-skill-repos`)**
+   Lazy-loaded from `scan.py` only when `--check-skill-repos` is passed, [`scripts/skill_repos.py`](./scripts/skill_repos.py) queries a **single** allowlisted HTTPS host (`api.github.com`) via unauthenticated public `GET` only, with redirect re-validation (HTTPS only, port 443/None, no URL userinfo), strict `owner`/`repo` validation, and fixed `Accept: application/vnd.github+json` / `X-GitHub-Api-Version: 2022-11-28` / `User-Agent: linux-security-scan/{version}` headers. It never reads or transmits GitHub tokens or any auth header, and makes **zero** network requests under `--offline` or `--strict-privacy`. URL userinfo/tokens found in local `.git/config` remote URLs are discarded in memory and never stored in the report.
 
 ## Scan Coverage
 
@@ -54,6 +56,9 @@ All file reads in [`scripts/scan.py`](./scripts/scan.py) and [`scripts/packages.
 | **5. Containers & Tooling** | Docker/Podman socket permissions (`0666`), `/etc/docker/daemon.json` unencrypted TCP, running container audit (`--privileged`, `/` or `docker.sock` bind mounts, `--pid=host --net=host`, miner images — never reading `Config.Env`), inside-container `CAP_SYS_ADMIN`/socket escape checks, shell history (incl. `/dev/null` symlink anti-forensics), Git hooks, AI agent/MCP configs |
 | **6. Timeline & `--diff`** | Recent (14-day) persistence & auth modifications, automatic `±30m` timeline on `HIGH` findings, `--around` / `--file` targeted timelines, and read-only `--diff <baseline.json>` drift detection |
 | **7. Package CVEs, Updates & OS Lifecycle (`--packages`)** | Opt-in local inventory & OSV.dev CVE audit across OS packages (`Debian`, `Ubuntu`/`Ubuntu:Pro`, `Alpine`, `Rocky Linux`, `AlmaLinux` — backport-aware & filtering unfixed `no-dsa`/negligible tracker noise; local inventory + cached updates for `Arch`, `RHEL`/`Fedora`/`SUSE`, `Snap`, `Flatpak`), pure-Python ELF `.go.buildinfo` Go binaries (incl. GNU-`strip`ped binaries in `/usr/local/bin` & `~/go/bin`), `PyPI` (`dist-info`/`pipx`/`uv`/`conda`), `npm`/`pnpm`/`bun`, `crates.io`, `RubyGems`, PHP `Composer` global, and `Linuxbrew`; plus read-only cached OS security updates, pending kernel reboot detection, offline distro EOL checks, and **Verdict Isolation** (CVEs never falsely trigger `"Likely Compromised"`) |
+| **8. Installed AI Agent Skills & GitHub Provenance (`--skill-dir`, `--check-skill-repos`)** | Auto-discovery across standard global skill roots, bounded plugin `skills/` directories, and repeatable `--skill-dir` paths; realpath deduplication with alias tracking and self-scanner exclusion. Offline static audit of symlinks (Tier-1 credential stores / high-risk system/temp escapes), bundled ELF/Mach-O/PE binaries (hidden/known-malware names = `HIGH`), skill scripts (download-and-execute/reverse-shell/miner RCE, obfuscated execution, credential/IMDS access, persistence/agent-config tampering, exfiltration, plaintext remote HTTP), and `SKILL.md` (hidden/bidi/tag Unicode, risky commands excluding negated safety documentation, prompt-injection cues). Offline local provenance resolution (`.git/config` incl. worktree `gitdir`, `.skill-lock.json`, `package.json`, `SKILL.md` frontmatter, builtin dirs, `local_only`); opt-in unauthenticated `api.github.com` star trust tiers, repo age (`<30d`), archived/disabled/transferred/`404` findings, combined low-trust + static-finding escalation, and 403/429 rate-limit handling |
+
+**Unified Agent Skills finding codes (`skill_*`)**: `skill_symlink_sensitive`, `skill_symlink_suspicious`, `skill_binary_untrusted`, `skill_script_download_exec`, `skill_script_obfuscated_exec`, `skill_script_credential_access`, `skill_script_persistence`, `skill_script_network_exfil` (`MEDIUM`), `skill_script_insecure_http` (`LOW`), `skill_md_hidden_unicode`, `skill_md_risky_command`, `skill_md_prompt_injection`, plus `skill_repo_disabled`, `skill_repo_not_found`, `skill_repo_low_trust_with_findings`, `skill_repo_archived`, `skill_repo_transferred`, and `skill_repo_very_low_stars` (`LOW`, skipped for self-scanner/builtin skills). GitHub repository queries are capped at `DEFAULT_MAX_REPOS = 40` unique repositories per run.
 
 ## Directory Structure
 
@@ -69,10 +74,12 @@ linux-security-scan-skill/
 ├── report-example.html       # Anonymized inline HTML report layout example
 ├── scripts/
 │   ├── scan.py               # Read-only Linux server triage script (100% offline default, Python 3.8+ stdlib)
-│   └── packages.py           # Opt-in package inventory, OSV CVE, cached OS update, reboot & EOL module
+│   ├── packages.py           # Opt-in package inventory, OSV CVE, cached OS update, reboot & EOL module
+│   └── skill_repos.py        # Opt-in unauthenticated api.github.com skill repo health/star module
 ├── tests/
 │   ├── test_scan.py          # Unit tests & AST file-access / network / read-only command audit
-│   └── test_packages.py      # 100% offline mocked unit tests for --packages collectors, ELF Go & OSV
+│   ├── test_packages.py      # 100% offline mocked unit tests for --packages collectors, ELF Go & OSV
+│   └── test_skill_repos.py   # 100% offline mocked unit tests for --check-skill-repos
 ├── LICENSE                   # MIT License
 ├── README.md                 # English documentation
 └── README.zh-TW.md           # Traditional Chinese documentation
@@ -97,6 +104,14 @@ python3 scripts/scan.py --packages
 # 100% offline package inventory, cached OS updates, kernel reboot & EOL audit (zero network)
 python3 scripts/scan.py --packages --offline
 python3 scripts/scan.py --strict-privacy --packages
+
+# Audit installed AI agent skills (auto-discovered) and add custom skill directories
+python3 scripts/scan.py --skill-dir /path/to/skills
+python3 scripts/scan.py --skill-dir /path/to/skills --check-skill-repos
+
+# Zero-network skill repo check (opt-in api.github.com check is auto-disabled offline/in strict-privacy)
+python3 scripts/scan.py --check-skill-repos --offline
+python3 scripts/scan.py --strict-privacy --check-skill-repos
 
 # Structured JSON output (also usable as a baseline snapshot for --diff)
 python3 scripts/scan.py --format json > baseline.json
