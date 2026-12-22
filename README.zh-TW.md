@@ -139,6 +139,9 @@ python3 -m unittest discover -s tests -v
 
 ## 全域安裝技能
 
+> [!IMPORTANT]
+> **安裝任何 Skill 前，請務必確認來源受信任。** 在安裝或啟用任何第三方 Skill（包含本儲存庫）之前，請先確認其來源可靠；你也可以先請 AI 協助以唯讀方式預先檢視該 Skill 的 `SKILL.md` 與附帶腳本，確認其執行行為與權限邊界無異常後再安裝使用。
+
 適用於所有支援 `SKILL.md` 規範的 AI 客戶端，將本專案符號連結至全域 skills 目錄即可：
 
 ```bash
