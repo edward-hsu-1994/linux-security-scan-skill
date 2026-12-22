@@ -17,7 +17,10 @@
 
 A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.3.1`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`, enabled by default), and installed AI Agent Skills security auditing with offline GitHub provenance and repository health/star evaluation (`--skill-dir`, `--check-skill-repos`, enabled by default).
 
-> Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
+Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
+
+> [!WARNING]
+> **Verify trust before installing any Skill.** Always confirm that a Skill comes from a trusted source before installing or enabling it—including this repository. You can also ask your AI assistant to review its `SKILL.md` and bundled scripts read-only beforehand to inspect what commands it runs and verify there is no unexpected behavior.
 
 ## Why a Script + Skill?
 
@@ -138,9 +141,6 @@ python3 -m unittest discover -s tests -v
 ```
 
 ## Global Installation
-
-> [!IMPORTANT]
-> **Verify trust before installing any Skill.** Always confirm that a Skill comes from a trusted source before installing or enabling it—including this repository. You can also ask your AI assistant to review its `SKILL.md` and bundled scripts read-only beforehand to inspect what commands it runs and verify there is no unexpected behavior.
 
 Works in any AI client that supports the `SKILL.md` convention. Symlink this repository into your client's global skills directory:
 

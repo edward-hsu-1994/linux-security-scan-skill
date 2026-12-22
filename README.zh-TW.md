@@ -17,7 +17,10 @@
 
 一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.3.1`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、預設啟用的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與預設啟用的倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
 
-> 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
+需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
+
+> [!WARNING]
+> **安裝任何 Skill 前，請務必確認來源受信任。** 在安裝或啟用任何第三方 Skill（包含本儲存庫）之前，請先確認其來源可靠；你也可以先請 AI 協助以唯讀方式預先檢視該 Skill 的 `SKILL.md` 與附帶腳本，確認其執行行為與權限邊界無異常後再安裝使用。
 
 ## 為什麼採用「腳本 + AI Skill」架構？
 
@@ -138,9 +141,6 @@ python3 -m unittest discover -s tests -v
 ```
 
 ## 全域安裝技能
-
-> [!IMPORTANT]
-> **安裝任何 Skill 前，請務必確認來源受信任。** 在安裝或啟用任何第三方 Skill（包含本儲存庫）之前，請先確認其來源可靠；你也可以先請 AI 協助以唯讀方式預先檢視該 Skill 的 `SKILL.md` 與附帶腳本，確認其執行行為與權限邊界無異常後再安裝使用。
 
 適用於所有支援 `SKILL.md` 規範的 AI 客戶端，將本專案符號連結至全域 skills 目錄即可：
 
