@@ -37,8 +37,9 @@ webshells, risky SUID/capabilities, exposed listeners, and container escapes.
                            roots, plugin dirs, --skill-dir), offline static
                            audit (symlinks, bundled binaries, scripts, SKILL.md
                            Unicode/commands/prompt injection), local GitHub
-                           provenance extraction, and opt-in unauthenticated
-                           api.github.com repo health / stars check
+                           provenance extraction, and (enabled by default)
+                           unauthenticated api.github.com repo health / stars
+                           check (--no-skill-repos to opt out)
   6. Timeline & Diff       Recent (14-day) persistence & auth changes, auto
                            +/-30m timeline on HIGH findings, --around / --file,
                            and read-only --diff baseline comparison
@@ -98,7 +99,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 SELF_SKILL_ROOT = os.path.realpath(str(Path(__file__).resolve().parents[1]))
 
 
@@ -4238,7 +4239,7 @@ def _load_packages_module() -> Any:
 
 
 def _load_skill_repos_module() -> Any:
-    """Lazy-load scripts/skill_repos.py only when --check-skill-repos is passed."""
+    """Lazy-load scripts/skill_repos.py only when skill-repo checks are enabled."""
     repos_path = Path(__file__).resolve().parent / "skill_repos.py"
     mod = sys.modules.get("linux_scan_skill_repos")
     if mod is not None:
@@ -4303,73 +4304,22 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
             "findings": [],
         }
 
-    # Run independent scan sections
+    # Run independent scan sections. Full scan is enabled by default:
+    # --deep, --packages, and --check-skill-repos are submitted to IO_POOL so
+    # they overlap with host probes; each worker returns its own finding list.
+    deep_findings: list[dict] = []
+    deep_future = IO_POOL.submit(run_deep_package_verify, deep_findings) if args.deep else None
+    deep_pkg: dict[str, Any] = {"ran": False}
+
     baseline, passwd_info, auth_keys = scan_baseline(findings, recent_cutoff)
 
-    preload_entries = scan_ld_preload(findings)
-    systemd_units = scan_systemd(findings, recent_cutoff, recent_items)
-    cron_files = scan_cron(findings, recent_cutoff, recent_items)
-    scan_init_udev_motd(findings, recent_cutoff, recent_items)
-    scan_shell_rc_and_path(findings)
-
-    # Kernel modules & taint
-    modules_txt = safe_read_text("/proc/modules", max_bytes=256 * 1024, purpose="/proc/modules", allow_in_strict=True) or ""
-    modules = parse_proc_modules(modules_txt, findings, baseline.get("kernel", "")) if modules_txt else []
-    taint_val = baseline.get("kernel_tainted")
-    if isinstance(taint_val, int) and taint_val > 0:
-        taint_flags = decode_kernel_taint(taint_val)
-        if taint_flags:
-            baseline["kernel_taint_flags"] = taint_flags
-
-    suid_paths = scan_suid_and_caps(findings)
-    deep_pkg = run_deep_package_verify(findings) if args.deep else {"ran": False}
-
-    staging_stats = scan_staging_areas(findings, recent_cutoff, recent_items)
-    web_checked = 0
-    for wr in WEBROOT_DIRS:
-        if os.path.isdir(wr):
-            web_checked += scan_webroot_dir(wr, findings)
-
-    proc_stats = scan_running_processes(findings)
-    listeners = scan_network(findings)
-    containers = scan_containers(findings, baseline.get("in_container", False))
-    scan_shell_history(findings)
-    scan_git_and_ai_agents(findings)
-
-    agent_skills_report = audit_agent_skills(
-        findings,
-        extra_dirs=list(getattr(args, "skill_dir", []) or []),
-    )
-    if getattr(args, "check_skill_repos", False):
-        repos_mod = _load_skill_repos_module()
-        repo_check, repo_findings = repos_mod.check_skill_repos(
-            agent_skills_report["skills"],
-            version=VERSION,
-            offline=bool(getattr(args, "offline", False)),
-            strict_privacy=STRICT_PRIVACY,
-            verbose=bool(getattr(args, "verbose", False)),
-            make_finding=make_finding,
-            record_skipped_tier2=_record_skipped_tier2,
-        )
-        findings.extend(repo_findings)
-        agent_skills_report["repo_check"] = repo_check
-        tiers: dict[str, int] = {}
-        for s in agent_skills_report["skills"]:
-            tier = str((s.get("trust") or {}).get("trust_tier") or "")
-            if tier:
-                tiers[tier] = tiers.get(tier, 0) + 1
-        agent_skills_report["summary"]["by_trust_tier"] = dict(sorted(tiers.items()))
-    agent_skill_snapshot_items = [
-        f"{s['realpath']} [{s.get('github_repo') or s.get('source') or 'local_only'}]"
-        for s in agent_skills_report["skills"]
-    ]
-
+    packages_future = None
     packages_report = None
     package_snapshot_items = None
     package_counts = None
     if getattr(args, "packages", False):
         pkg_mod = _load_packages_module()
-        ctx = pkg_mod.ScanContext(
+        pkg_ctx = pkg_mod.ScanContext(
             home=HOME,
             target_uid=TARGET_UID,
             target_gid=TARGET_GID,
@@ -4392,8 +4342,77 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
             make_finding=make_finding,
             record_skipped_tier2=_record_skipped_tier2,
         )
-        packages_report, pkg_findings, package_snapshot_items, package_counts = pkg_mod.run_package_audit(ctx)
+        packages_future = IO_POOL.submit(pkg_mod.run_package_audit, pkg_ctx)
+
+    preload_entries = scan_ld_preload(findings)
+    systemd_units = scan_systemd(findings, recent_cutoff, recent_items)
+    cron_files = scan_cron(findings, recent_cutoff, recent_items)
+    scan_init_udev_motd(findings, recent_cutoff, recent_items)
+    scan_shell_rc_and_path(findings)
+
+    # Kernel modules & taint
+    modules_txt = safe_read_text("/proc/modules", max_bytes=256 * 1024, purpose="/proc/modules", allow_in_strict=True) or ""
+    modules = parse_proc_modules(modules_txt, findings, baseline.get("kernel", "")) if modules_txt else []
+    taint_val = baseline.get("kernel_tainted")
+    if isinstance(taint_val, int) and taint_val > 0:
+        taint_flags = decode_kernel_taint(taint_val)
+        if taint_flags:
+            baseline["kernel_taint_flags"] = taint_flags
+
+    suid_paths = scan_suid_and_caps(findings)
+
+    staging_stats = scan_staging_areas(findings, recent_cutoff, recent_items)
+    web_checked = 0
+    for wr in WEBROOT_DIRS:
+        if os.path.isdir(wr):
+            web_checked += scan_webroot_dir(wr, findings)
+
+    proc_stats = scan_running_processes(findings)
+    listeners = scan_network(findings)
+    containers = scan_containers(findings, baseline.get("in_container", False))
+    scan_shell_history(findings)
+    scan_git_and_ai_agents(findings)
+
+    agent_skills_report = audit_agent_skills(
+        findings,
+        extra_dirs=list(getattr(args, "skill_dir", []) or []),
+    )
+    repo_check = None
+    repo_future = None
+    if getattr(args, "check_skill_repos", False):
+        repos_mod = _load_skill_repos_module()
+        repo_future = IO_POOL.submit(
+            repos_mod.check_skill_repos,
+            agent_skills_report["skills"],
+            version=VERSION,
+            offline=bool(getattr(args, "offline", False)),
+            strict_privacy=STRICT_PRIVACY,
+            verbose=bool(getattr(args, "verbose", False)),
+            make_finding=make_finding,
+            record_skipped_tier2=_record_skipped_tier2,
+        )
+
+    # Merge parallel full-scan stage findings on the main thread only.
+    if deep_future is not None:
+        deep_pkg = deep_future.result()
+        findings.extend(deep_findings)
+    if packages_future is not None:
+        packages_report, pkg_findings, package_snapshot_items, package_counts = packages_future.result()
         findings.extend(pkg_findings)
+    if repo_future is not None:
+        repo_check, repo_findings = repo_future.result()
+        findings.extend(repo_findings)
+        agent_skills_report["repo_check"] = repo_check
+        tiers: dict[str, int] = {}
+        for s in agent_skills_report["skills"]:
+            tier = str((s.get("trust") or {}).get("trust_tier") or "")
+            if tier:
+                tiers[tier] = tiers.get(tier, 0) + 1
+        agent_skills_report["summary"]["by_trust_tier"] = dict(sorted(tiers.items()))
+    agent_skill_snapshot_items = [
+        f"{s['realpath']} [{s.get('github_repo') or s.get('source') or 'local_only'}]"
+        for s in agent_skills_report["skills"]
+    ]
 
     # Remove internal os_release dict copy from baseline output to keep baseline schema clean
     baseline.pop("os_release", None)
@@ -4455,6 +4474,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         "strict_privacy": STRICT_PRIVACY,
         "deep": bool(args.deep),
         "packages": bool(getattr(args, "packages", False)),
+        "skill_repos": bool(getattr(args, "check_skill_repos", False)),
         "check_skill_repos": bool(getattr(args, "check_skill_repos", False)),
         "since_days": args.since_days,
         "duration_sec": round(time.monotonic() - t0, 2),
@@ -4483,6 +4503,8 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         meta_out["packages_mode"] = packages_report.get("mode", "offline")
         if package_counts is not None:
             meta_out["package_counts"] = package_counts
+    if repo_check is not None:
+        meta_out["skill_repos_mode"] = repo_check.get("mode", "offline")
 
     result: dict[str, Any] = {
         "meta": meta_out,
@@ -4703,15 +4725,22 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Skip all Tier-2 text/history/cmdline reads; metadata, /proc links & sockets only.")
     p.add_argument("--verbose", action="store_true", help="Include all LOW findings in text output.")
     p.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default: text).")
-    p.add_argument("--deep", action="store_true", help="Run OS package checksum verification (dpkg -V / rpm -Va / apk audit).")
-    p.add_argument("--packages", action="store_true",
-                   help="Audit installed OS & language packages for CVEs, pending security updates, kernel reboot, and distro EOL.")
+    p.add_argument("--deep", action="store_true", default=True,
+                   help="Run OS package checksum verification (dpkg -V / rpm -Va / apk audit) [default: enabled].")
+    p.add_argument("--no-deep", dest="deep", action="store_false",
+                   help="Disable OS package checksum verification.")
+    p.add_argument("--packages", action="store_true", default=True,
+                   help="Audit installed OS & language packages for CVEs, pending security updates, kernel reboot, and distro EOL [default: enabled].")
+    p.add_argument("--no-packages", dest="packages", action="store_false",
+                   help="Disable package inventory, CVE, OS update, reboot, and distro EOL auditing.")
     p.add_argument("--offline", action="store_true",
-                   help="Force zero network calls for --packages and --check-skill-repos (local inventory, cached OS updates, reboot & EOL checks only).")
+                   help="Force zero network calls for package and skill-repo checks (local inventory, cached OS updates, reboot & EOL checks only).")
     p.add_argument("--skill-dir", action="append", default=[], metavar="PATH",
                    help="Extra AI agent skill directory or parent directory containing skills with SKILL.md (repeatable).")
-    p.add_argument("--check-skill-repos", action="store_true",
-                   help="Opt-in unauthenticated GitHub API check of discovered AI agent skills' upstream repository health and star count (disabled under --offline or --strict-privacy).")
+    p.add_argument("--check-skill-repos", action="store_true", default=True,
+                   help="Unauthenticated GitHub API check of discovered AI agent skills' upstream repository health and star count [default: enabled; disabled under --offline or --strict-privacy].")
+    p.add_argument("--no-skill-repos", "--no-check-skill-repos", dest="check_skill_repos", action="store_false",
+                   help="Disable GitHub repository health/star checks for discovered AI agent skills.")
     p.add_argument("--since-days", type=int, default=14, help="Recent persistence/modification window in days (default: 14).")
     p.add_argument("--no-auto-timeline", action="store_true", help="Skip automatic +/-30m timeline expansion on HIGH findings.")
     p.add_argument("--around", type=str, default="", help="Targeted timeline around 'YYYY-MM-DD HH:MM:SS'.")

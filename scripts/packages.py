@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Opt-in Local Package Inventory, Vulnerability (CVE), OS Update & Lifecycle Audit
-for linux-security-scan-skill (`scripts/scan.py --packages`).
+Local Package Inventory, Vulnerability (CVE), OS Update & Lifecycle Audit
+for linux-security-scan-skill (`scripts/scan.py --packages`, enabled by
+default; `--no-packages` to opt out).
 
 PRIVACY & SAFETY GUARANTEES (enforced by tests/test_scan.py AST audit)
   * Python 3.8+ standard library only.
@@ -12,7 +13,8 @@ PRIVACY & SAFETY GUARANTEES (enforced by tests/test_scan.py AST audit)
   * Outbound network requests occur ONLY inside _https_request(), restricted to
     an 8-host HTTPS allowlist with redirect re-validation, sending strictly
     (ecosystem, name, version).
-  * Zero network requests when --offline or --strict-privacy is enabled.
+  * Zero network requests when --offline or --strict-privacy is enabled;
+    --no-packages disables the module entirely.
 """
 
 from __future__ import annotations
@@ -245,7 +247,7 @@ def _https_request(
     headers: dict[str, str] | None = None,
     timeout: float = 8.0,
     max_bytes: int = 2 * 1024 * 1024,
-    user_agent: str = "linux-security-scan/1.2.0",
+    user_agent: str = "linux-security-scan/1.3.0",
 ) -> bytes:
     """Perform an HTTPS request strictly confined to ALLOWED_HTTPS_HOSTS."""
     _validate_https_url(url)
@@ -274,7 +276,7 @@ def _https_json(
     payload: Any = None,
     timeout: float = 8.0,
     max_bytes: int = 2 * 1024 * 1024,
-    user_agent: str = "linux-security-scan/1.2.0",
+    user_agent: str = "linux-security-scan/1.3.0",
 ) -> Any:
     body = None
     headers: dict[str, str] = {}

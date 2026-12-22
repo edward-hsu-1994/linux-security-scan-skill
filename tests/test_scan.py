@@ -598,7 +598,7 @@ class TestContainersAndDiff(unittest.TestCase):
             baseline_file = Path(td) / "baseline.json"
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = scan.main(["--strict-privacy", "--no-auto-timeline", "--format", "json"])
+                rc = scan.main(["--strict-privacy", "--no-packages", "--no-skill-repos", "--no-auto-timeline", "--format", "json"])
             self.assertEqual(rc, 0)
             data = json.loads(buf.getvalue())
             self.assertTrue(data["meta"]["strict_privacy"])
@@ -611,7 +611,7 @@ class TestContainersAndDiff(unittest.TestCase):
 
             buf2 = io.StringIO()
             with redirect_stdout(buf2):
-                rc2 = scan.main(["--strict-privacy", "--no-auto-timeline", "--format", "json", "--diff", str(baseline_file)])
+                rc2 = scan.main(["--strict-privacy", "--no-packages", "--no-skill-repos", "--no-auto-timeline", "--format", "json", "--diff", str(baseline_file)])
             self.assertEqual(rc2, 0)
             data2 = json.loads(buf2.getvalue())
             self.assertNotIn("error", data2["diff"])
@@ -1373,7 +1373,7 @@ class TestAgentSkills(unittest.TestCase):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = scan.main([
-                    "--strict-privacy", "--no-auto-timeline", "--format", "json",
+                    "--strict-privacy", "--no-packages", "--no-auto-timeline", "--format", "json",
                     "--skill-dir", str(skill), "--check-skill-repos",
                 ])
             self.assertEqual(rc, 0)
@@ -1390,7 +1390,7 @@ class TestAgentSkills(unittest.TestCase):
                 with redirect_stdout(buf2):
                     rc2 = scan.main([
                         "--no-auto-timeline", "--format", "json",
-                        "--skill-dir", str(skill), "--check-skill-repos", "--offline",
+                        "--skill-dir", str(skill), "--check-skill-repos", "--offline", "--no-packages",
                     ])
             self.assertEqual(rc2, 0)
             data2 = json.loads(buf2.getvalue())
@@ -1399,6 +1399,84 @@ class TestAgentSkills(unittest.TestCase):
         finally:
             scan.HOME = old_home
             scan.HOME_S = old_home_s
+
+
+class TestFullScanDefaults(unittest.TestCase):
+    def _run_with_network_forbidden(self, argv):
+        with mock.patch("urllib.request.build_opener", side_effect=AssertionError("network forbidden")), \
+             mock.patch("urllib.request.urlopen", side_effect=AssertionError("network forbidden")):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = scan.main(argv)
+        self.assertEqual(rc, 0)
+        return json.loads(buf.getvalue())
+
+    def test_parser_full_scan_defaults_and_opt_out_flags(self):
+        parser = scan.build_parser()
+        args = parser.parse_args([])
+        self.assertTrue(args.deep)
+        self.assertTrue(args.packages)
+        self.assertTrue(args.check_skill_repos)
+        self.assertEqual(args.since_days, 14)
+
+        for flag, attr in (
+            ("--no-deep", "deep"),
+            ("--no-packages", "packages"),
+            ("--no-skill-repos", "check_skill_repos"),
+            ("--no-check-skill-repos", "check_skill_repos"),
+        ):
+            self.assertFalse(getattr(parser.parse_args([flag]), attr), flag)
+
+        self.assertTrue(parser.parse_args(["--no-deep", "--deep"]).deep)
+        self.assertTrue(parser.parse_args(["--no-packages", "--packages"]).packages)
+        self.assertTrue(parser.parse_args(["--no-skill-repos", "--check-skill-repos"]).check_skill_repos)
+        self.assertTrue(parser.parse_args(["--no-check-skill-repos", "--check-skill-repos"]).check_skill_repos)
+
+    def test_opt_out_fast_scan_skips_modules_offline(self):
+        with mock.patch.object(scan, "_load_packages_module", side_effect=AssertionError("packages loaded")), \
+             mock.patch.object(scan, "_load_skill_repos_module", side_effect=AssertionError("skill_repos loaded")):
+            data = self._run_with_network_forbidden([
+                "--no-deep", "--no-packages", "--no-skill-repos",
+                "--no-auto-timeline", "--format", "json",
+            ])
+        meta = data["meta"]
+        self.assertFalse(meta["deep"])
+        self.assertFalse(meta["packages"])
+        self.assertFalse(meta["skill_repos"])
+        self.assertFalse(meta["check_skill_repos"])
+        self.assertNotIn("packages", data)
+        self.assertNotIn("repo_check", data["agent_skills"])
+        self.assertEqual(meta["credential_files_opened"], 0)
+
+    def test_offline_full_scan_defaults_enabled(self):
+        data = self._run_with_network_forbidden([
+            "--offline", "--no-auto-timeline", "--format", "json",
+        ])
+        meta = data["meta"]
+        self.assertTrue(meta["deep"])
+        self.assertTrue(meta["packages"])
+        self.assertTrue(meta["skill_repos"])
+        self.assertTrue(meta["check_skill_repos"])
+        self.assertEqual(meta["packages_mode"], "offline")
+        self.assertEqual(meta["skill_repos_mode"], "offline")
+        self.assertIn("packages", data)
+        self.assertIn("repo_check", data["agent_skills"])
+        self.assertEqual(meta["credential_files_opened"], 0)
+
+    def test_strict_privacy_full_scan_defaults_enabled_zero_network(self):
+        data = self._run_with_network_forbidden([
+            "--strict-privacy", "--no-auto-timeline", "--format", "json",
+        ])
+        meta = data["meta"]
+        self.assertTrue(meta["strict_privacy"])
+        self.assertTrue(meta["deep"])
+        self.assertTrue(meta["packages"])
+        self.assertTrue(meta["skill_repos"])
+        self.assertEqual(meta["packages_mode"], "strict-privacy-offline")
+        self.assertEqual(meta["skill_repos_mode"], "strict-privacy-offline")
+        self.assertIn("package_network_queries", meta["skipped_tier2"])
+        self.assertIn("skill_repo_network_queries", meta["skipped_tier2"])
+        self.assertEqual(meta["credential_files_opened"], 0)
 
 
 class TestRegressionFixes(unittest.TestCase):

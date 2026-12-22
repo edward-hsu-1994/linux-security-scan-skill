@@ -685,7 +685,7 @@ class TestOsvMultiSchemaAndVerdictIsolation(unittest.TestCase):
             with mock.patch.object(packages, "_https_request", side_effect=AssertionError("Network forbidden!")):
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    rc = scan.main(["--strict-privacy", "--packages", "--no-auto-timeline", "--format", "json"])
+                    rc = scan.main(["--strict-privacy", "--packages", "--no-skill-repos", "--no-auto-timeline", "--format", "json"])
                 self.assertEqual(rc, 0)
                 rep_strict = json.loads(buf.getvalue())
                 self.assertEqual(rep_strict["packages"]["mode"], "strict-privacy-offline")
@@ -696,7 +696,7 @@ class TestOsvMultiSchemaAndVerdictIsolation(unittest.TestCase):
             with mock.patch.object(packages, "_https_request", side_effect=AssertionError("Network forbidden!")):
                 buf_off = io.StringIO()
                 with redirect_stdout(buf_off):
-                    rc = scan.main(["--packages", "--offline", "--no-auto-timeline", "--format", "json"])
+                    rc = scan.main(["--packages", "--offline", "--no-skill-repos", "--no-auto-timeline", "--format", "json"])
                 self.assertEqual(rc, 0)
                 rep_off = json.loads(buf_off.getvalue())
                 self.assertEqual(rep_off["packages"]["mode"], "offline")
@@ -705,7 +705,7 @@ class TestOsvMultiSchemaAndVerdictIsolation(unittest.TestCase):
             # 3. --diff toggle safety (comparing scan without --packages vs scan with --packages)
             buf_nopkg = io.StringIO()
             with redirect_stdout(buf_nopkg):
-                scan.main(["--strict-privacy", "--no-auto-timeline", "--format", "json"])
+                scan.main(["--strict-privacy", "--no-packages", "--no-skill-repos", "--no-auto-timeline", "--format", "json"])
             rep_nopkg = json.loads(buf_nopkg.getvalue())
             b1.write_text(json.dumps(rep_nopkg), encoding="utf-8")
 
@@ -749,7 +749,7 @@ class TestOsvMultiSchemaAndVerdictIsolation(unittest.TestCase):
             fake_mod.run_package_audit.side_effect = _mock_audit
             m_load.return_value = fake_mod
 
-            args = scan.build_parser().parse_args(["--strict-privacy", "--packages", "--no-auto-timeline"])
+            args = scan.build_parser().parse_args(["--strict-privacy", "--packages", "--no-skill-repos", "--no-auto-timeline"])
             rep_v = scan.run_scan(args)
             pkg_highs = [f for f in rep_v["findings"] if f["category"] == "packages" and f["severity"] == scan.HIGH]
             intrusion_highs = [f for f in rep_v["findings"] if f["category"] != "packages" and f["severity"] == scan.HIGH]

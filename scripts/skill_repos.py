@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Opt-in GitHub Repository Provenance Health & Star Evaluation for discovered
-AI Agent Skills (`scripts/scan.py --check-skill-repos`).
+GitHub Repository Provenance Health & Star Evaluation for discovered AI Agent
+Skills (`scripts/scan.py --check-skill-repos`, enabled by default;
+`--no-skill-repos` / `--no-check-skill-repos` to opt out).
 
 PRIVACY & SAFETY GUARANTEES (enforced by tests/test_scan.py AST audit)
   * Python 3.8+ standard library only.
@@ -11,7 +12,8 @@ PRIVACY & SAFETY GUARANTEES (enforced by tests/test_scan.py AST audit)
     to a single-host HTTPS allowlist (api.github.com) with redirect
     re-validation, HTTPS-only, port 443/None, and no URL userinfo.
   * Zero credentials or tokens are read or sent.
-  * Zero network requests when --offline or --strict-privacy is enabled.
+  * Zero network requests when --offline or --strict-privacy is enabled;
+    --no-skill-repos / --no-check-skill-repos disables the module entirely.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ DEFAULT_MAX_REPOS = 40
 MAX_REPO_CHECKS = DEFAULT_MAX_REPOS
 API_TIMEOUT = 8.0
 API_MAX_BYTES = 1024 * 1024
-DEFAULT_VERSION = "1.2.0"
+DEFAULT_VERSION = "1.3.0"
 
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")

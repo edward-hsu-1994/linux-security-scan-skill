@@ -6,10 +6,11 @@ description: >-
   detect SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT),
   systemd/cron/udev/ld.so.preload persistence, LKM rootkits, fileless memfd
   execution, webshells, risky SUID/capabilities, exposed database/Docker ports,
-  container escapes, opt-in package CVEs / pending OS security updates /
-  kernel reboot / distro EOL (--packages), and installed AI Agent Skills
-  security auditing with offline GitHub provenance and opt-in repository
-  health/star evaluation (--skill-dir, --check-skill-repos). Use when the user
+  container escapes, package CVEs / pending OS security updates / kernel
+  reboot / distro EOL (--packages, enabled by default), and installed AI Agent
+  Skills security auditing with offline GitHub provenance and repository
+  health/star evaluation (--skill-dir, --check-skill-repos, enabled by
+  default). Use when the user
   asks to audit Linux server security, check a VPS for malware/rootkits/miners/
   CVEs, audit installed AI agent skills, or investigate a suspected intrusion.
 ---
@@ -54,14 +55,27 @@ Report Template** below.
    - **Never run secret-dumping commands**: Never run `env`, `printenv`, `set`,
      `export`, `ps eww`, `cat /proc/*/environ`, or raw `docker inspect` /
      `podman inspect` (which dumps `Config.Env`).
-3. **Run the bundled script first**: Do not recreate deterministic checks with
-   ad-hoc shell commands; let [`scripts/scan.py`](./scripts/scan.py) gather and
-   rank all evidence in one fast pass.
-4. **Opt-in network boundary**: Default `scan.py` is 100% offline. Only
-   `--packages` or `--check-skill-repos` (without `--offline` or
-   `--strict-privacy`) make allowlisted HTTPS requests. `--check-skill-repos`
-   sends unauthenticated public `GET` requests only to `api.github.com`
-   (redirects re-validated) and never reads or transmits GitHub tokens.
+3. **Run the complete read-only audit in one pass**: Do not recreate
+   deterministic checks with ad-hoc shell commands, and do **not** run a partial
+   scan first and then ask the user whether to run `--deep`, `--packages`,
+   `--check-skill-repos`, or read-only triage next. `scan.py` enables `--deep`,
+   `--packages`, and `--check-skill-repos` by default. Run
+   [`scripts/scan.py`](./scripts/scan.py) once up front with the bare command
+   (appending repeatable `--skill-dir <path>` for any extra skill directories
+   and `--diff <baseline.json>` if a baseline was provided), perform any needed
+   read-only triage on flagged items immediately, and deliver one complete
+   report. Use `--no-deep`, `--no-packages`, or `--no-skill-repos`
+   (`--no-check-skill-repos`) only when the user explicitly asks to skip a
+   module.
+4. **Allowlisted HTTPS boundary with zero-network overrides**: `scan.py`
+   enables full-scan network modules (`--packages` and `--check-skill-repos`)
+   by default, so a bare run makes allowlisted HTTPS requests unless
+   `--offline` or `--strict-privacy` is passed (either flag forces zero
+   outbound requests; `--no-packages` / `--no-skill-repos` opt out
+   individually). Only allowlisted HTTPS endpoints (`api.osv.dev` + 7
+   language registries for packages; unauthenticated `api.github.com` only for
+   skill-repo checks, redirects re-validated) are ever contacted, and no
+   credentials or GitHub tokens are ever read or transmitted.
 
 ## Optional Host UI Tools (Use When Available)
 
@@ -73,12 +87,16 @@ This skill works over plain SSH/terminal or inside rich AI clients:
   statuses as you advance.
 - **Interactive Choice / Question Card Tool** (e.g., `ask`, `ask_question`,
   `AskUserQuestion`):
-  - Before scanning, ask only if the user explicitly expressed privacy concerns
-    without choosing `standard` vs. `--strict-privacy`.
-  - **Never block the report behind a prompt**: Deliver the full rendered
-    report (inline HTML visual embed or Markdown report) **before** offering
-    next steps. Do NOT call a blocking choice tool in the same turn that
-    renders the report.
+  - **Do NOT ask before scanning** whether to run `--deep`, `--packages`, or
+    `--check-skill-repos`—they are enabled by default; execute the complete
+    read-only scan immediately in one pass. Ask before scanning *only* if the
+    user explicitly expressed privacy concerns without choosing `standard` vs.
+    `--strict-privacy`.
+  - **Never split read-only scans across turns or block the report behind a
+    prompt**: Finish the full read-only scan and any needed read-only triage
+    first, then deliver the complete rendered report (inline HTML visual embed
+    or Markdown report) **before** offering next steps. Do NOT call a blocking
+    choice tool in the same turn that renders the report.
 - **Inline Interactive HTML Visuals (Preferred When Supported)**:
   When inline interactive HTML rendering is available, prefer rendering the
   report as an interactive HTML page using
@@ -90,32 +108,47 @@ This skill works over plain SSH/terminal or inside rich AI clients:
 
 ## Procedure
 
-### 1. Run the Read-Only Linux Triage Script
+### 1. Run the Complete Read-Only Linux Audit in One Pass
 
 *(If a live progress checklist tool is available, mark the scan step
 `in_progress` in parallel with running the script.)*
 
-Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` and run with
-Python 3.8+ (stdlib only):
+Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` and run the
+**complete read-only audit in a single pass** with Python 3.8+ (stdlib only).
+`--deep`, `--packages`, and `--check-skill-repos` are enabled by default:
 
 ```bash
 SKILL_DIR="<directory containing this SKILL.md>"
 python3 "$SKILL_DIR/scripts/scan.py"
 ```
 
-*(Append `--strict-privacy` to skip all Tier-2 text/history/cmdline/authorized_keys
-reads and run strictly on filesystem metadata, ELF headers, `/proc` links,
-kernel modules, and sockets. Append `--deep` to also run offline OS package
-checksum verification via `dpkg -V` / `rpm -Va` / `apk audit`. Append
-`--packages` when the user wants package inventory, CVE vulnerability checks,
-pending OS security updates, kernel reboot-required, and distro EOL auditing;
-add `--offline` or combine with `--strict-privacy` for 100% zero-network local
-package & OS health inspection. Installed AI agent skills are auto-discovered
-offline from standard agent skill roots and plugin `skills/` directories; pass
-repeatable `--skill-dir <path>` for custom skill directories. Add
-`--check-skill-repos` for opt-in unauthenticated `api.github.com` repository
-health/star evaluation—automatically disabled under `--offline` or
-`--strict-privacy`.)*
+- **Extra skill directories**: If you know of additional workspace, project, or
+  runtime skill directories outside the 16 auto-discovered roots, append
+  repeatable `--skill-dir <path>` to the **same** initial command.
+- **Baseline comparison**: If the user provided a prior JSON baseline file,
+  also append `--diff <baseline.json>` to the same initial command.
+- **Opt-out flags** *(apply only when explicitly requested by the user)*:
+  - `--no-deep` disables OS package checksum verification (`dpkg -V` /
+    `rpm -Va` / `apk audit`).
+  - `--no-packages` disables package inventory, CVE, OS update, reboot, and
+    distro EOL auditing.
+  - `--no-skill-repos` (alias `--no-check-skill-repos`) disables GitHub
+    repository health/star evaluation for discovered skills.
+  - Combine as needed (e.g., `--no-deep --no-packages --no-skill-repos` for a
+    fast host-only scan). Explicit enable aliases (`--deep`, `--packages`,
+    `--check-skill-repos`) remain accepted and re-enable a module after a
+    matching `--no-*` flag.
+- **Privacy / offline overrides** *(apply only when explicitly requested by
+  the user)*:
+  - Offline / air-gapped request: append `--offline` (zero network; keeps all
+    local modules, package inventory/cached updates/reboot/EOL, and static
+    skill audit).
+  - Strict privacy request: append `--strict-privacy` (zero Tier-2
+    text/history/cmdline reads and zero network).
+- **Non-root execution**: Do **not** pause to ask for `sudo` before running—run
+  the complete scan immediately with current privileges, record non-root
+  visibility limits in Confidence, and mention `sudo` only as an optional
+  follow-up after delivering the full report.
 
 What `scan.py` audits on Linux servers & VPS hosts:
 - **0. Baseline, Kernel, Firewall, SSH & Auth**: Distro/kernel/virtualization
@@ -164,7 +197,7 @@ What `scan.py` audits on Linux servers & VPS hosts:
 - **6. Timeline & `--diff` Baseline Comparison**: Recent persistence/auth
   changes, automatic `±30m` timeline around `HIGH` findings, `--around` /
   `--file` queries, and read-only `--diff <baseline.json>` drift detection.
-- **7. Opt-In Package Inventory, CVEs, OS Updates & Lifecycle (`--packages`)**:
+- **7. Package Inventory, CVEs, OS Updates & Lifecycle (`--packages`, enabled by default)**:
   Read-only OS & language package inventory (`dpkg`, `rpm`, `apk`, `pacman`,
   `PyPI`, `npm`/`pnpm`/`bun`, `crates.io`, pure-Python ELF `.go.buildinfo` Go
   binaries in `/usr/local/bin` & `~/go/bin`, `RubyGems`, PHP `Composer` global,
@@ -172,9 +205,10 @@ What `scan.py` audits on Linux servers & VPS hosts:
   running `apt update` / `dnf makecache` / `pacman -Sy`), pending kernel reboot
   & offline distro EOL checks, and allowlisted HTTPS queries (`api.osv.dev` + 7
   language registries, sending strictly `(ecosystem, name, version)`; disabled
-  automatically under `--offline` or `--strict-privacy`).
+  automatically under `--offline` or `--strict-privacy`; opt out with
+  `--no-packages`).
 - **8. Installed AI Agent Skills & GitHub Provenance (`--skill-dir`,
-  `--check-skill-repos`)**: Hybrid offline discovery across standard global
+  `--check-skill-repos`, enabled by default)**: Hybrid offline discovery across standard global
   skill roots (`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/skills`,
   `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`, `~/.codex/skills`,
   `~/.cursor/skills`, `~/.config/opencode/skills`, `~/.opencode/skills`,
@@ -193,23 +227,25 @@ What `scan.py` audits on Linux servers & VPS hosts:
   (skipped for negated safety documentation). Offline local provenance
   resolution (`.git/config` incl. worktree `gitdir`, `.skill-lock.json`,
   `package.json`, `SKILL.md` frontmatter, builtin dirs, `local_only`) strips
-  URL userinfo/tokens in memory. Opt-in `--check-skill-repos` performs
+  URL userinfo/tokens in memory. `--check-skill-repos` (enabled by default;
+  disable with `--no-skill-repos` / `--no-check-skill-repos`) performs
   unauthenticated allowlisted `api.github.com` GETs for star trust tiers
   (`high` / `moderate` / `low` / `very_low`), repo age (`<30d` new repo),
   `archived` / `disabled` / transferred / `404` findings, and combined
   low-trust + static-finding escalation, halting cleanly on HTTP 403/429
   rate limits; zero network under `--offline` or `--strict-privacy`.
 
-### 2. Targeted Follow-Up & Linux Server Triage Judgment
+### 2. Immediate Read-Only Triage & Linux Server Judgment
 
-- Useful read-only follow-up commands:
+Because Step 1 already ran `--deep`, `--packages`, and `--check-skill-repos`,
+do **not** ask the user whether to run those modules later. Instead, if Step 1
+surfaces any `HIGH` or `MEDIUM` findings that need context, **immediately run
+the relevant read-only verification commands in this same pass** before
+delivering the report:
+
+- Targeted timeline or baseline queries (when a finding lacks auto-timeline
+  context or a baseline is available):
   ```bash
-  python3 "$SKILL_DIR/scripts/scan.py" --deep
-  python3 "$SKILL_DIR/scripts/scan.py" --packages
-  python3 "$SKILL_DIR/scripts/scan.py" --packages --offline
-  python3 "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/custom-skills
-  python3 "$SKILL_DIR/scripts/scan.py" --skill-dir /path/to/custom-skills --check-skill-repos
-  python3 "$SKILL_DIR/scripts/scan.py" --check-skill-repos --offline
   python3 "$SKILL_DIR/scripts/scan.py" --around "YYYY-MM-DD HH:MM:SS" --window 30
   python3 "$SKILL_DIR/scripts/scan.py" --file /path/to/suspicious/file
   python3 "$SKILL_DIR/scripts/scan.py" --diff /path/to/previous-baseline.json
@@ -219,6 +255,9 @@ What `scan.py` audits on Linux servers & VPS hosts:
   `dpkg -S /path` or `rpm -qf /path`, `systemctl status <unit> --no-pager`,
   `journalctl -u ssh --since "24 hours ago" -n 50 --no-pager` (if investigating
   SSH brute-force or unauthorized logins).
+- For any flagged AI agent skill (`skill_*` findings), review the flagged
+  `SKILL.md` lines and skill scripts **read-only** in the same pass (never open
+  Tier-1 credentials), starting from the redacted `scan.py` findings.
 - Apply Linux Server / Cloud VPS judgment to avoid false alarms:
   - **Non-root visibility limits**: When `root=false`, `/root/.ssh`,
     `/etc/sudoers`, other users' `/proc/<pid>/exe`, and `iptables`/`ufw` may be
@@ -341,11 +380,16 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 4. **Agent Skill Review**: `<remove or pin untrusted local_only / low-trust skills with HIGH static findings, inspect flagged scripts, and rotate any credentials exposed to them>`
 ```
 
-### 4. Offer Next Steps (After the Report Is Rendered)
+### 4. Offer Next Steps (After the Complete Report Is Rendered)
 
 Always render the full Section 3 Scan Report first, then append 2–4 tailored,
 read-only-first next-step options in plain text below the report (never call a
-blocking interactive choice tool in the same turn that renders the report).
+blocking interactive choice tool in the same turn that renders the report). Do
+**not** suggest running modules that Step 1 already executed (`--deep`,
+`--packages`, `--check-skill-repos`); offer only genuinely incremental actions
+(e.g., re-running with `sudo` if `root=false`, saving a `--format json`
+baseline for future `--diff`, deeper forensics on a specific flagged artifact,
+or user-confirmed remediation/hardening).
 
 ### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
 
