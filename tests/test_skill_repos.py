@@ -119,7 +119,7 @@ class TestGitHubGateway(unittest.TestCase):
 
         with mock.patch("urllib.request.build_opener", return_value=fake_opener) as build:
             raw = skill_repos._https_request(
-                "https://api.github.com/repos/owner/repo", version="1.3.0"
+                "https://api.github.com/repos/owner/repo", version="1.3.1"
             )
 
         self.assertEqual(raw, b'{"stargazers_count": 12}')
@@ -128,7 +128,7 @@ class TestGitHubGateway(unittest.TestCase):
         captured = {k.lower(): v for k, v in req.headers.items()}
         self.assertEqual(req.get_method(), "GET")
         self.assertIsNone(req.data)
-        self.assertEqual(captured["user-agent"], "linux-security-scan/1.3.0")
+        self.assertEqual(captured["user-agent"], "linux-security-scan/1.3.1")
         self.assertEqual(captured["accept"], "application/vnd.github+json")
         self.assertEqual(captured["x-github-api-version"], "2022-11-28")
         self.assertNotIn("authorization", captured)
@@ -144,7 +144,7 @@ class TestGitHubGateway(unittest.TestCase):
         with mock.patch("urllib.request.build_opener", return_value=fake_opener):
             with self.assertRaises(ValueError):
                 skill_repos._https_request(
-                    "https://api.github.com/repos/owner/repo", version="1.3.0", max_bytes=1024
+                    "https://api.github.com/repos/owner/repo", version="1.3.1", max_bytes=1024
                 )
 
         fake_resp.geturl.return_value = "https://evil.example/repos/owner/repo"
@@ -152,7 +152,7 @@ class TestGitHubGateway(unittest.TestCase):
         with mock.patch("urllib.request.build_opener", return_value=fake_opener):
             with self.assertRaises(ValueError):
                 skill_repos._https_request(
-                    "https://api.github.com/repos/owner/repo", version="1.3.0"
+                    "https://api.github.com/repos/owner/repo", version="1.3.1"
                 )
 
     def test_owner_repo_validation_and_api_url_construction(self):
@@ -175,16 +175,16 @@ class TestGitHubGateway(unittest.TestCase):
         self.assertIsNone(skill_repos.parse_owner_repo("owner/repo/extra"))
 
         with mock.patch.object(skill_repos, "_https_json", return_value={}) as mocked:
-            skill_repos._fetch_repo_payload("owner", "repo", "1.3.0")
+            skill_repos._fetch_repo_payload("owner", "repo", "1.3.1")
         mocked.assert_called_once_with(
             "https://api.github.com/repos/owner/repo",
-            version="1.3.0",
+            version="1.3.1",
             timeout=skill_repos.API_TIMEOUT,
             max_bytes=skill_repos.API_MAX_BYTES,
         )
         with mock.patch.object(skill_repos, "_https_json") as mocked:
             with self.assertRaises(ValueError):
-                skill_repos._fetch_repo_payload("owner", "bad?x=1", "1.3.0")
+                skill_repos._fetch_repo_payload("owner", "bad?x=1", "1.3.1")
             mocked.assert_not_called()
 
 
@@ -225,7 +225,7 @@ class TestCheckSkillRepos(unittest.TestCase):
         with mock.patch.object(skill_repos, "_fetch_repo_payload", side_effect=fetch):
             report, findings = skill_repos.check_skill_repos(
                 skills,
-                version="1.3.0",
+                version="1.3.1",
                 offline=offline,
                 strict_privacy=strict_privacy,
                 make_finding=make_finding,
@@ -386,7 +386,7 @@ class TestCheckSkillRepos(unittest.TestCase):
             skipped = []
             report, findings = skill_repos.check_skill_repos(
                 skills,
-                version="1.3.0",
+                version="1.3.1",
                 offline=True,
                 strict_privacy=False,
                 make_finding=make_finding,
@@ -404,7 +404,7 @@ class TestCheckSkillRepos(unittest.TestCase):
             skipped = []
             report, findings = skill_repos.check_skill_repos(
                 skills,
-                version="1.3.0",
+                version="1.3.1",
                 offline=True,
                 strict_privacy=True,
                 make_finding=make_finding,
@@ -423,7 +423,7 @@ class TestCheckSkillRepos(unittest.TestCase):
         with mock.patch.object(skill_repos, "_fetch_repo_payload", side_effect=lambda *a, **k: calls.append(a)):
             report, findings = skill_repos.check_skill_repos(
                 skills,
-                version="1.3.0",
+                version="1.3.1",
                 offline=False,
                 strict_privacy=False,
                 make_finding=make_finding,

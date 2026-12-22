@@ -99,7 +99,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 SELF_SKILL_ROOT = os.path.realpath(str(Path(__file__).resolve().parents[1]))
 
 

@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.3.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`, enabled by default), and installed AI Agent Skills security auditing with offline GitHub provenance and repository health/star evaluation (`--skill-dir`, `--check-skill-repos`, enabled by default).
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.3.1`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`, enabled by default), and installed AI Agent Skills security auditing with offline GitHub provenance and repository health/star evaluation (`--skill-dir`, `--check-skill-repos`, enabled by default).
 
 > Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
 
@@ -26,6 +26,7 @@ Most steps in Linux server incident triage are deterministic. Running them in a 
 - **Protects host & user secrets in code** — enforces a hard file-access gate (`_guard()`) so `/etc/shadow`, `/proc/*/environ`, SSH/TLS/K8s private keys, and `.env` files are never opened, drops systemd `Environment=` values and Docker `Config.Env`, and scrubs free text before stdout reaches the LLM context.
 - **Runs fast & saves tokens** — inspects `/proc`, sockets, persistence directories, kernel modules, staging areas, and containers in ~1–2s, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of megabytes of raw logs.
 - **Lets the AI focus on judgment** — separating expected cloud-init defaults, observability containers, and post-update deleted daemon binaries from genuine cryptominers, rootkits, or unauthorized SSH backdoors, and triaging flagged agent-skill scripts against their provenance and review priority (stars/age are signals, not malware verdicts).
+- **Rich, portable report delivery** — supports inline interactive HTML reports when the host UI allows it, and structures Markdown reports with native **GitHub Flavored Markdown (GFM) Alerts** (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) that render natively in Orca Chat and GitHub while falling back cleanly to standard blockquotes in plain terminals/SSH.
 
 ## Zero-Secret-Leak Privacy Architecture
 

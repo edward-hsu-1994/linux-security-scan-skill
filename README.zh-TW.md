@@ -15,7 +15,7 @@
 
 ---
 
-一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.3.0`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、預設啟用的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與預設啟用的倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
+一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.3.1`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、預設啟用的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與預設啟用的倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
 
 > 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
 
@@ -26,6 +26,7 @@
 - **程式碼層級保護機密** — 透過硬性檔案存取守門員（`_guard()`）禁止開啟 `/etc/shadow`、`/proc/*/environ`、SSH/TLS/K8s 私鑰與 `.env` 檔案，略過 systemd `Environment=` 值與 Docker `Config.Env`，並在輸出進入 LLM 上下文前進行多層遮罩。
 - **快速執行、節省 Token** — 約 1–2 秒即可完成 `/proc`、Socket、持久化目錄、核心模組、暫存區與容器掃描，只輸出按嚴重度（`HIGH` / `MEDIUM` / `LOW`）排序的異常項目。
 - **讓 AI 專注資安判讀** — 區分雲端映像檔預設值（如 `90-cloud-init-users`）、監控容器與套件更新後的 `(deleted)` 行程，和真正的挖礦程式、Rootkit 或 SSH 後門，並依技能來源與審查優先度（星數與倉庫年齡僅為訊號，並非惡意軟體定論）判讀被標記的 agent 技能腳本。
+- **清晰且跨環境相容的報告呈現** — 支援於支援內嵌頁面的 AI 客戶端輸出互動式 HTML 報告，並在 Markdown 報告中使用原生 **GitHub Flavored Markdown（GFM）Alerts**（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`）突顯判定結果、唯讀保證、注意事項與高風險處置警告，在 Orca Chat 與 GitHub 原生渲染，於純文字終端機／SSH 下亦可自然退回標準引言區塊閱讀。
 
 ## 零機密外洩隱私架構
 

@@ -103,8 +103,40 @@ This skill works over plain SSH/terminal or inside rich AI clients:
   [`report-example.html`](./report-example.html) as a styling/layout reference
   (with severity filter pills, keyword search, and one-click copy-path buttons
   for sandboxed iframes). Do NOT duplicate the report in Markdown text—write
-  only a 1–2 sentence lead-in plus 2–4 read-only-first next-step options in
-  plain text below the embed.
+  only a 1–2 sentence lead-in (optionally wrapped in one matching GFM verdict
+  alert) plus 2–4 read-only-first next-step options in plain text below the
+  embed.
+- **GFM Alerts for Report Callouts (Orca Chat & GitHub Native)**:
+  Use GitHub Flavored Markdown Alerts selectively in Markdown reports (and
+  optionally for a single 1–2 sentence verdict lead-in alongside an inline HTML
+  embed) so verdicts, read-only guarantees, caveats, and high-risk containment
+  warnings stand out cleanly in Orca Chat and GitHub while falling back
+  gracefully to standard blockquotes in plain terminals/SSH:
+  - `> [!CAUTION]` — `Likely Compromised` verdict banner, or Section 5
+    containment warnings (isolate host first, rebuild on LKM rootkit/trojanized
+    binary, never rotate credentials on a compromised host, explicit
+    confirmation before destructive actions).
+  - `> [!WARNING]` — `Needs Manual Review` verdict banner, or conditional
+    callouts for high-severity CVEs, EOL distro, pending kernel reboot,
+    exposed high-risk ports, or suspicious low-trust skills.
+  - `> [!IMPORTANT]` — Read-only boundary notice in Recommended Next Steps (0
+    files modified, 0 services stopped, 0 processes killed, 0 credential files
+    opened; explicit confirmation required before remediation) or major
+    coverage limits (e.g., non-root `root=false` visibility limits).
+  - `> [!NOTE]` — `No Compromise Detected` verdict banner, or contextual
+    caveats (package CVE Verdict Isolation / local APT/DNF cache staleness /
+    distro-tracker filtering; low GitHub stars / `404` / `local_only` are
+    review-priority signals rather than proof of malware).
+  - `> [!TIP]` — Concise optional hardening and workflow tips in Recommended
+    Next Steps (e.g., saving `--format json` baselines for `--diff`, re-running
+    with `sudo` when `root=false`, disabling SSH `PasswordAuthentication`,
+    enabling `ufw`/`nftables`, binding Redis/Docker to localhost).
+  - **Formatting rules**: Use ~2–4 alerts per report (never wrap every
+    paragraph). Never place two alerts consecutively (separate with a heading,
+    table, list, or paragraph) and never nest an alert inside another
+    blockquote/alert. Translate alert body text into the user's language, but
+    always preserve the exact English markers `[!NOTE]`, `[!TIP]`,
+    `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`.
 
 ## Procedure
 
@@ -319,7 +351,10 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 ```markdown
 # Linux Server Security Scan Report
 
-- **Verdict**: <No Compromise Detected | Needs Manual Review | Likely Compromised>
+> [!NOTE | !WARNING | !CAUTION]
+> *(Pick one exact marker matching Verdict — `[!NOTE]` for `No Compromise Detected`, `[!WARNING]` for `Needs Manual Review`, `[!CAUTION]` for `Likely Compromised`)*
+> **Verdict: `<No Compromise Detected | Needs Manual Review | Likely Compromised>`** — `<1–2 sentence executive summary + Confidence & root/non-root visibility note>`
+
 - **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. root/non-root visibility>
 - **Environment**: `<hostname>` | `<distro>` | Kernel `<release>` (`<arch>`) | Virt/Container: `<type>` | User: `<user>` (`root=<bool>`)
 - **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Packages=`<off|online|offline|strict-privacy-offline>` | Agent Skills=`<discovered>` / Repo check=`<off|online|offline|strict-privacy-offline>` | Credential files opened=`0`
@@ -360,6 +395,8 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 - **Package Summary**: `<total>` installed (`<vulns>` vulnerable, `<outdated>` outdated) across `<ecosystems>`
 - **Notable Available Updates & Coverage Notes**: `<top pending updates and any coverage_notes>`
 
+*(Optional single conditional alert if relevant: `> [!WARNING]` for urgent high-severity CVEs / EOL distro / pending kernel reboot, OR `> [!NOTE]` for CVE Verdict Isolation / local cache staleness / distro-tracker caveats.)*
+
 ## 5. Installed AI Agent Skills & GitHub Provenance *(Include When Skills Were Discovered)*
 
 - **Discovery Summary**: `<total>` skill(s) discovered (`<self_scanner>` self-scanner) | GitHub provenance=`<count>` | Repo check=`<off|online|offline|strict-privacy-offline>`
@@ -370,14 +407,22 @@ duplicate it in Markdown text. Otherwise output this Markdown template:
 | `<name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
 
 - **Coverage / Rate-Limit Notes**: `<agent_skills.repo_check.coverage_notes or "none">`
-- **Review Priority**: `<low stars, new repos (<30d), 404/private, and local_only are review-priority signals only; low stars alone does not prove malware.>`
+
+> [!NOTE]
+> Low GitHub stars, new repositories (`<30d`), unauthenticated `404` (which also occurs for private repos), and `local_only` provenance are review-priority signals—not standalone proof of malware.
 
 ## 6. Recommended Next Steps *(Read-Only — No Changes Made)*
 
+> [!IMPORTANT]
+> **Read-Only Audit**: 0 files modified, 0 services stopped, 0 processes killed, and 0 credential files opened. Explicit confirmation is required before running any remediation or hardening command. *(If `root=false`, note limited visibility into `/root/.ssh`, `/etc/sudoers`, other users' `/proc/<pid>/exe`, and `iptables`/`ufw`.)*
+
 1. **Immediate Containment / Remediation** *(requires your confirmation before any action)*: `<specific actions or "No remediation required.">`
 2. **Credential & Key Rotation**: `<SSH keys, cloud IAM/instance credentials, DB/API tokens if compromised>`
-3. **Hardening Recommendations**: `<e.g., disable PasswordAuthentication, bind Redis/Docker to localhost, enable ufw/nftables, run --deep with sudo>`
+3. **Hardening Recommendations**: `<e.g., disable PasswordAuthentication, bind Redis/Docker to localhost, enable ufw/nftables>`
 4. **Agent Skill Review**: `<remove or pin untrusted local_only / low-trust skills with HIGH static findings, inspect flagged scripts, and rotate any credentials exposed to them>`
+
+> [!TIP]
+> Save a clean JSON baseline (`python3 scripts/scan.py --format json > baseline.json`) for future `--diff` drift detection, and re-run with `sudo` if non-root visibility limits applied.
 ```
 
 ### 4. Offer Next Steps (After the Complete Report Is Rendered)
@@ -393,7 +438,14 @@ or user-confirmed remediation/hardening).
 
 ### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
 
-Still **read-only until the user explicitly confirms** every mutating step.
+> [!CAUTION]
+> **Contain before cleanup & never rotate credentials on a compromised host.**
+> Remain strictly read-only until the user explicitly confirms every mutating
+> step. Restrict egress at the cloud Security Group or VPS firewall before
+> deleting artifacts, rebuild from a clean OS image if an LKM rootkit or
+> trojanized system binary is confirmed, and rotate all credentials from a
+> separate clean machine.
+
 When a scan reveals confirmed `HIGH` active compromise (cryptominer, webshell,
 LKM rootkit, fileless `memfd` implant, or unauthorized SSH backdoor):
 
