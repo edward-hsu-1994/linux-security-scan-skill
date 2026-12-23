@@ -1,0 +1,477 @@
+{
+  "meta": {
+    "version": "1.4.0",
+    "hostname": "prod-api-01",
+    "user": "ubuntu",
+    "uid": 0,
+    "root": true,
+    "os": "Linux",
+    "strict_privacy": false,
+    "deep": true,
+    "packages": true,
+    "skill_repos": true,
+    "check_skill_repos": true,
+    "since_days": 14,
+    "scan_time": "2026-12-20 10:15:00",
+    "duration_sec": 1.8,
+    "credential_files_opened": 0,
+    "blocked_reads": [
+      "/root/.ssh/id_ed25519",
+      "/home/ubuntu/.aws/credentials"
+    ],
+    "skipped_tier2": [],
+    "warnings": [],
+    "verdict": "Needs Manual Review",
+    "counts": {
+      "high": 0,
+      "medium": 2,
+      "low": 3,
+      "info": 0
+    },
+    "packages_mode": "online",
+    "skill_repos_mode": "online",
+    "stats": {
+      "processes_inspected": 142,
+      "processes_unreadable_exe": 0,
+      "staging_files_checked": 37,
+      "staging_truncated": false,
+      "webroot_files_checked": 64,
+      "systemd_units": 14,
+      "cron_files": 3,
+      "listeners": 3,
+      "containers": 0,
+      "kernel_modules": 62,
+      "agent_skills": 3,
+      "deep_package_verify": {
+        "ran": true,
+        "tool": "dpkg -V",
+        "modified_binaries": []
+      }
+    }
+  },
+  "baseline": {
+    "distro": "Ubuntu 24.04.1 LTS",
+    "distro_id": "ubuntu",
+    "distro_version_id": "24.04",
+    "distro_codename": "noble",
+    "kernel": "6.8.0-51-generic",
+    "arch": "x86_64",
+    "in_container": false,
+    "container_type": "none",
+    "virtualization": "kvm",
+    "selinux": "not installed",
+    "apparmor": "enabled",
+    "firewall": "ufw (status: active)",
+    "aslr": 2,
+    "kptr_restrict": 1,
+    "dmesg_restrict": 1,
+    "ptrace_scope": 1,
+    "ip_forward": 1,
+    "kernel_tainted": 0,
+    "sshd": {
+      "permit_root_login": "yes",
+      "password_auth": "yes",
+      "ports": [
+        "22"
+      ]
+    },
+    "uid0_users": [
+      "root"
+    ],
+    "shell_users_count": 3,
+    "authorized_keys_count": 2
+  },
+  "findings": [
+    {
+      "severity": "medium",
+      "category": "ssh",
+      "code": "sshd_permit_root_login",
+      "title": "SSH allows direct root login with passwords (PermitRootLogin yes)",
+      "path": "/etc/ssh/sshd_config",
+      "finding_key": "f_e2a1564d93afe245fc2e16a436d0d7b0103a178d25079e1cd4d131e8757795b0",
+      "detail": "PermitRootLogin yes",
+      "evidence": {
+        "directive": "PermitRootLogin",
+        "value": "yes",
+        "source": "/etc/ssh/sshd_config"
+      },
+      "ts": 1797583500,
+      "ts_str": "2026-12-18 08:45:00"
+    },
+    {
+      "severity": "medium",
+      "category": "agent",
+      "code": "skill_repo_not_found",
+      "title": "AI agent skill GitHub repository not found: example-ops/ops-runbook",
+      "path": "/home/ubuntu/.agents/skills/ops-runbook",
+      "finding_key": "f_429484be386fa7783040cc6c790ec5402bc950ee3362602fb37b2fdb6164c3e0",
+      "detail": "GitHub repository example-ops/ops-runbook returned HTTP 404",
+      "evidence": {
+        "repo": "example-ops/ops-runbook",
+        "http_status": 404
+      },
+      "ts": 1797583200,
+      "ts_str": "2026-12-18 08:40:00"
+    },
+    {
+      "severity": "low",
+      "category": "ssh",
+      "code": "sshd_password_auth_enabled",
+      "title": "SSH password authentication is enabled (PasswordAuthentication yes)",
+      "path": "/etc/ssh/sshd_config.d/50-cloud-init.conf",
+      "finding_key": "f_c91fd2b40f43026103342ccd07e818cb0b917d74188d1d7dd3009ddc5dad47a7",
+      "detail": "PasswordAuthentication yes",
+      "evidence": {
+        "directive": "PasswordAuthentication",
+        "value": "yes"
+      },
+      "ts": 1797583620,
+      "ts_str": "2026-12-18 08:47:00"
+    },
+    {
+      "severity": "low",
+      "category": "auth",
+      "code": "sudoers_nopasswd_all",
+      "title": "Sudoers grants passwordless full root (NOPASSWD: ALL)",
+      "path": "/etc/sudoers.d/90-cloud-init-users",
+      "finding_key": "f_5ca64653e85aff70c0e742e3bfec4a7db9b4b58e9635bdff3af0b3744bc5d54f",
+      "detail": "ubuntu ALL=(ALL) NOPASSWD:ALL",
+      "evidence": {
+        "user": "ubuntu",
+        "rule": "NOPASSWD: ALL"
+      },
+      "ts": 1797583740,
+      "ts_str": "2026-12-18 08:49:00"
+    },
+    {
+      "severity": "low",
+      "category": "network",
+      "code": "exposed_high_risk_port",
+      "title": "High-risk service port 5432/tcp (PostgreSQL) bound to all interfaces (0.0.0.0)",
+      "finding_key": "f_ebbd5b65a746c006d437ecc3f5271ff470193fff9e762fda0333d8aea22820e6",
+      "detail": "listener 0.0.0.0:5432 process=postgres",
+      "evidence": {
+        "port": 5432,
+        "proto": "tcp",
+        "bind": "0.0.0.0",
+        "service": "PostgreSQL"
+      },
+      "ts": 1797583860,
+      "ts_str": "2026-12-18 08:51:00"
+    }
+  ],
+  "recent": [
+    {
+      "kind": "systemd_unit",
+      "path": "/etc/systemd/system/app-worker.service",
+      "ts": 1797690120,
+      "ts_str": "2026-12-19 14:22:00"
+    },
+    {
+      "kind": "cron",
+      "path": "/etc/cron.d/db-backup",
+      "ts": 1797584700,
+      "ts_str": "2026-12-18 09:05:00"
+    }
+  ],
+  "timelines": [
+    {
+      "center": "2026-12-18 09:30:00",
+      "window_min": 30,
+      "events": [
+        {
+          "ts": 1797585300,
+          "ts_str": "2026-12-18 09:15:00",
+          "kind": "file_mtime",
+          "path": "/etc/cron.d/db-backup"
+        },
+        {
+          "ts": 1797586920,
+          "ts_str": "2026-12-18 09:42:00",
+          "kind": "file_mtime",
+          "path": "/etc/ssh/sshd_config.d/50-cloud-init.conf"
+        }
+      ]
+    }
+  ],
+  "packages": {
+    "mode": "online",
+    "os_health": {
+      "distro": "ubuntu",
+      "version_id": "24.04",
+      "osv_ecosystem": "Ubuntu:24.04",
+      "esm_active": false,
+      "eol_date": "2029-05-31",
+      "eol_status": "supported",
+      "reboot_required": false,
+      "reboot_reason": "",
+      "running_kernel": "6.8.0-51-generic",
+      "latest_installed_kernel": "6.8.0-51-generic",
+      "pkg_cache_age_days": 1,
+      "os_security_updates": [
+        {
+          "ecosystem": "Ubuntu",
+          "name": "openssl",
+          "version": "3.0.13-0ubuntu3.4",
+          "latest_version": "3.0.13-0ubuntu3.5",
+          "source": "apt-cache",
+          "security": true
+        },
+        {
+          "ecosystem": "Ubuntu",
+          "name": "curl",
+          "version": "8.5.0-2ubuntu10.6",
+          "latest_version": "8.5.0-2ubuntu10.7",
+          "source": "apt-cache",
+          "security": true
+        }
+      ],
+      "os_regular_updates": []
+    },
+    "stats": {
+      "total_installed": 648,
+      "total_vulns": 0,
+      "total_outdated": 4,
+      "total_os_security_updates": 2,
+      "total_deprecated": 1,
+      "total_disabled": 0,
+      "distro_unfixed_skipped": 3,
+      "distro_negligible_skipped": 1,
+      "osv_detail_truncated": 0,
+      "by_ecosystem": {
+        "Ubuntu": {
+          "installed": 412,
+          "outdated": 2,
+          "vulns": 0,
+          "deprecated": 0,
+          "disabled": 0,
+          "truncated": 0
+        },
+        "PyPI": {
+          "installed": 86,
+          "outdated": 1,
+          "vulns": 0,
+          "deprecated": 0,
+          "disabled": 0,
+          "truncated": 0
+        },
+        "Go": {
+          "installed": 42,
+          "outdated": 1,
+          "vulns": 0,
+          "deprecated": 0,
+          "disabled": 0,
+          "truncated": 0
+        },
+        "npm": {
+          "installed": 108,
+          "outdated": 0,
+          "vulns": 0,
+          "deprecated": 1,
+          "disabled": 0,
+          "truncated": 0
+        }
+      }
+    },
+    "coverage_notes": [
+      "OSV no-dsa advisories are filtered to reduce distro noise; Ubuntu unfixed CVEs: 3, negligible severity: 1."
+    ],
+    "updates": [
+      {
+        "ecosystem": "Ubuntu",
+        "name": "openssl",
+        "version": "3.0.13-0ubuntu3.4",
+        "latest_version": "3.0.13-0ubuntu3.5",
+        "source": "apt-cache",
+        "security": true
+      },
+      {
+        "ecosystem": "Ubuntu",
+        "name": "curl",
+        "version": "8.5.0-2ubuntu10.6",
+        "latest_version": "8.5.0-2ubuntu10.7",
+        "source": "apt-cache",
+        "security": true
+      },
+      {
+        "ecosystem": "Go",
+        "name": "golang.org/x/net",
+        "version": "v0.17.0",
+        "latest_version": "v0.18.0",
+        "source": "go:binary",
+        "security": false
+      },
+      {
+        "ecosystem": "PyPI",
+        "name": "requests",
+        "version": "2.31.0",
+        "latest_version": "2.32.3",
+        "source": "python:global",
+        "security": false
+      }
+    ],
+    "errors": []
+  },
+  "agent_skills": {
+    "summary": {
+      "total": 3,
+      "self_scanner": 1,
+      "with_github_repo": 3,
+      "local_only": 0,
+      "by_source": {
+        "frontmatter": 2,
+        "git_remote": 1
+      },
+      "by_trust_tier": {
+        "high": 1,
+        "moderate": 1
+      },
+      "files_checked": 36,
+      "truncated_skills": 0,
+      "static_findings": 1
+    },
+    "skills": [
+      {
+        "name": "ops-runbook",
+        "path": "/home/ubuntu/.agents/skills/ops-runbook",
+        "realpath": "/home/ubuntu/.agents/skills/ops-runbook",
+        "aliases": [
+          "/home/ubuntu/.agents/skills/ops-runbook"
+        ],
+        "self_scanner": false,
+        "github_repo": "example-ops/ops-runbook",
+        "source": "frontmatter",
+        "skill_md": true,
+        "repo_status": "checked",
+        "file_count": 18,
+        "script_count": 2,
+        "truncated": false,
+        "static_finding_count": 1,
+        "trust": {
+          "status": "not_found",
+          "stars": null,
+          "trust_tier": "",
+          "age_days": null,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false
+        }
+      },
+      {
+        "name": "deploy-helper",
+        "path": "/home/ubuntu/.agents/skills/deploy-helper",
+        "realpath": "/home/ubuntu/.agents/skills/deploy-helper",
+        "aliases": [
+          "/home/ubuntu/.agents/skills/deploy-helper"
+        ],
+        "self_scanner": false,
+        "github_repo": "example-org/deploy-helper",
+        "source": "frontmatter",
+        "skill_md": true,
+        "repo_status": "checked",
+        "file_count": 12,
+        "script_count": 1,
+        "truncated": false,
+        "static_finding_count": 0,
+        "trust": {
+          "status": "ok",
+          "stars": 340,
+          "trust_tier": "moderate",
+          "age_days": 420,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false
+        }
+      },
+      {
+        "name": "linux-security-scan",
+        "path": "/home/ubuntu/.agents/skills/linux-security-scan",
+        "realpath": "/home/ubuntu/.agents/skills/linux-security-scan",
+        "aliases": [
+          "/home/ubuntu/.agents/skills/linux-security-scan"
+        ],
+        "self_scanner": true,
+        "github_repo": "example-sec/linux-security-scan",
+        "source": "git_remote",
+        "skill_md": true,
+        "repo_status": "checked",
+        "file_count": 6,
+        "script_count": 1,
+        "truncated": false,
+        "static_finding_count": 0,
+        "trust": {
+          "status": "ok",
+          "stars": 620,
+          "trust_tier": "high",
+          "age_days": 210,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false
+        }
+      }
+    ],
+    "repo_check": {
+      "mode": "online",
+      "checked": 3,
+      "unique_repos": 3,
+      "max_repo_checks": 25,
+      "rate_limited": false,
+      "coverage_notes": [],
+      "repos": [
+        {
+          "repo": "example-ops/ops-runbook",
+          "status": "not_found",
+          "http_status": 404,
+          "stars": null,
+          "trust_tier": "",
+          "age_days": null,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false
+        },
+        {
+          "repo": "example-org/deploy-helper",
+          "status": "ok",
+          "stars": 340,
+          "trust_tier": "moderate",
+          "age_days": 420,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false,
+          "full_name": "example-org/deploy-helper",
+          "created_at": "2025-10-26T00:00:00Z"
+        },
+        {
+          "repo": "example-sec/linux-security-scan",
+          "status": "ok",
+          "stars": 620,
+          "trust_tier": "high",
+          "age_days": 210,
+          "new_repo": false,
+          "archived": false,
+          "disabled": false,
+          "full_name": "example-sec/linux-security-scan",
+          "created_at": "2026-05-27T00:00:00Z"
+        }
+      ]
+    }
+  },
+  "diff": {
+    "total_added": 2,
+    "total_removed": 0,
+    "changes": {
+      "packages": {
+        "added": [
+          "PyPI:ruff==0.8.2"
+        ],
+        "removed": []
+      },
+      "agent_skills": {
+        "added": [
+          "/home/ubuntu/.agents/skills/ops-runbook [example-ops/ops-runbook]"
+        ],
+        "removed": []
+      }
+    }
+  }
+}

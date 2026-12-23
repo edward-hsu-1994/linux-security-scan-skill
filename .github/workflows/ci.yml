@@ -14,6 +14,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-renderer-py38:
+    name: Renderer (Python 3.8, python:3.8-slim)
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.8-slim
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Python 3.8 runtime
+        run: python3 -c 'import sys; assert sys.version_info[:2] == (3, 8), sys.version'
+
+      - name: Syntax check all scripts & renderer tests on Python 3.8
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py scripts/render_report.py tests/test_render_report.py
+
+      - name: Run renderer unit tests on Python 3.8
+        run: python3 -m unittest discover -s tests -p 'test_render_report.py' -v
+
+      - name: Verify report-example regeneration, determinism & HTML byte ceiling
+        run: |
+          python3 scripts/render_report.py \
+            --scan-json tests/fixtures/report_example_scan.json \
+            --triage-json tests/fixtures/report_example_triage.json \
+            --format html --lang en \
+            --title 'Linux Server Security Scan Report (Anonymized Example)' \
+            --output /tmp/ci-example.html
+          cmp report-example.html /tmp/ci-example.html
+          python3 -c 'import os; n = os.path.getsize("/tmp/ci-example.html"); assert 0 < n < 500 * 1024, n'
+          rm -f /tmp/ci-example.html
+
   test-linux:
     name: Linux (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -31,21 +61,53 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Syntax check
-        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py tests/test_scan.py tests/test_packages.py tests/test_skill_repos.py
+        run: python3 -m py_compile scripts/scan.py scripts/packages.py scripts/skill_repos.py scripts/render_report.py tests/test_scan.py tests/test_packages.py tests/test_skill_repos.py tests/test_render_report.py
 
-      - name: Run unit tests & AST privacy audit
+      - name: Run unit tests, AST privacy audits & renderer contracts
         run: python3 -m unittest discover -s tests -v
 
-      - name: Smoke test full default scan (offline), opt-out fast scan, strict-privacy, --diff, and agent skills on Linux
+      - name: Render fixture reports (both formats/languages), verify determinism, size & generated example
+        run: |
+          python3 scripts/render_report.py \
+            --scan-json tests/fixtures/report_example_scan.json \
+            --triage-json tests/fixtures/report_example_triage.json \
+            --format html --lang en \
+            --title 'Linux Server Security Scan Report (Anonymized Example)' \
+            --output /tmp/ci-example.html
+          cmp report-example.html /tmp/ci-example.html
+          for lang in en zh-TW; do
+            triage=""
+            if [ "$lang" = "en" ]; then
+              triage="--triage-json tests/fixtures/report_example_triage.json"
+            fi
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format html --lang "$lang" --output "/tmp/ci-$lang-1.html"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format html --lang "$lang" --output "/tmp/ci-$lang-2.html"
+            cmp "/tmp/ci-$lang-1.html" "/tmp/ci-$lang-2.html"
+            python3 -c 'import os, sys; n = os.path.getsize(sys.argv[1]); assert 0 < n < 500 * 1024, (sys.argv[1], n)' "/tmp/ci-$lang-1.html"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format markdown --lang "$lang" --output "/tmp/ci-$lang-1.md"
+            python3 scripts/render_report.py --scan-json tests/fixtures/report_example_scan.json $triage --format markdown --lang "$lang" --output "/tmp/ci-$lang-2.md"
+            cmp "/tmp/ci-$lang-1.md" "/tmp/ci-$lang-2.md"
+          done
+          rm -f /tmp/ci-*.html /tmp/ci-*.md
+
+      - name: Smoke test full default scan (offline), opt-out fast scan, strict-privacy, --diff, agent skills & renderer pipeline
         run: |
           python3 scripts/scan.py --offline --no-auto-timeline --format json > /tmp/ci-full-off.json
-          python3 -c 'import json; d = json.load(open("/tmp/ci-full-off.json")); m = d["meta"]; assert m["deep"] is True; assert m["packages"] is True; assert m["skill_repos"] is True; assert m["packages_mode"] == "offline"; assert m["skill_repos_mode"] == "offline"; assert d["packages"]["stats"]["total_installed"] > 50; assert m["credential_files_opened"] == 0'
+          python3 -c 'import json; d = json.load(open("/tmp/ci-full-off.json")); m = d["meta"]; assert m["version"] == "1.4.0"; assert m["deep"] is True; assert m["packages"] is True; assert m["skill_repos"] is True; assert m["packages_mode"] == "offline"; assert m["skill_repos_mode"] == "offline"; assert d["packages"]["stats"]["total_installed"] > 50; assert m["credential_files_opened"] == 0'
+          python3 scripts/render_report.py --scan-json /tmp/ci-full-off.json --format html --lang en --output /tmp/ci-smoke.html
+          python3 -c 'import os; n = os.path.getsize("/tmp/ci-smoke.html"); assert 0 < n < 500 * 1024, n'
+          python3 scripts/render_report.py --scan-json /tmp/ci-full-off.json --format markdown --lang zh-TW > /tmp/ci-smoke.md
+          test -s /tmp/ci-smoke.md
           python3 scripts/scan.py --no-deep --no-packages --no-skill-repos --no-auto-timeline --format json > /tmp/ci-fast.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-fast.json")); assert d["meta"]["deep"] is False; assert "packages" not in d; assert "repo_check" not in d["agent_skills"]'
+          python3 scripts/render_report.py --scan-json /tmp/ci-fast.json --format html --lang en --output /tmp/ci-fast.html
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json > /tmp/ci-strict.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-strict.json")); m = d["meta"]; assert m["strict_privacy"] is True; assert m["packages_mode"] == "strict-privacy-offline"; assert m["skill_repos_mode"] == "strict-privacy-offline"; assert "package_network_queries" in m["skipped_tier2"]; assert "skill_repo_network_queries" in m["skipped_tier2"]'
           python3 scripts/scan.py --strict-privacy --no-auto-timeline --format json --diff /tmp/ci-strict.json > /tmp/ci-strict-diff.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-strict-diff.json")); assert "error" not in d["diff"]'
+          python3 scripts/render_report.py --scan-json /tmp/ci-strict-diff.json --format markdown --lang en > /tmp/ci-diff.md
+          test -s /tmp/ci-diff.md
           python3 scripts/scan.py --skill-dir . --offline --no-auto-timeline --format json > /tmp/ci-skills.json
           python3 -c 'import json; d = json.load(open("/tmp/ci-skills.json")); assert d["meta"]["stats"]["agent_skills"] >= 1; assert any(s["self_scanner"] for s in d["agent_skills"]["skills"])'
-          rm -f /tmp/ci-full-off.json /tmp/ci-fast.json /tmp/ci-strict.json /tmp/ci-strict-diff.json /tmp/ci-skills.json
+          python3 scripts/render_report.py --scan-json /tmp/ci-skills.json --format html --lang zh-TW --output /tmp/ci-skills.html
+          rm -f /tmp/ci-full-off.json /tmp/ci-fast.json /tmp/ci-fast.html /tmp/ci-strict.json /tmp/ci-strict-diff.json /tmp/ci-diff.md /tmp/ci-skills.json /tmp/ci-skills.html /tmp/ci-smoke.html /tmp/ci-smoke.md

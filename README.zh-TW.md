@@ -15,7 +15,7 @@
 
 ---
 
-一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.3.1`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、預設啟用的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與預設啟用的倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
+一套專為 **Linux Server / Cloud VPS**（Debian/Ubuntu、RHEL/Fedora/Rocky/Alma、Arch、Alpine 與容器主機）設計的唯讀、零機密外洩 AI Agent 技能與獨立 CLI 健檢腳本（`v1.4.0`），涵蓋 SSH 後門、挖礦程式（XMRig、Kinsing、Outlaw、TeamTNT）、`systemd`/`cron`/`udev`/`ld.so.preload` 持久化、LKM 核心 Rootkit、無檔案 `memfd` 執行、Webshell、危險 SUID/Capabilities、高風險暴露埠位、容器逃逸、預設啟用的套件 CVE 漏洞、待安裝系統安全更新、核心待重開機與發行版 EOL 稽核（`--packages`），以及已安裝 AI Agent Skills 的安全稽核、離線 GitHub 來源追溯與預設啟用的倉庫健康度／星數評估（`--skill-dir`、`--check-skill-repos`）。
 
 需要 macOS 版本？請參閱姊妹專案 [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill)。
 
@@ -30,6 +30,40 @@
 - **快速執行、節省 Token** — 約 1–2 秒即可完成 `/proc`、Socket、持久化目錄、核心模組、暫存區與容器掃描，只輸出按嚴重度（`HIGH` / `MEDIUM` / `LOW`）排序的異常項目。
 - **讓 AI 專注資安判讀** — 區分雲端映像檔預設值（如 `90-cloud-init-users`）、監控容器與套件更新後的 `(deleted)` 行程，和真正的挖礦程式、Rootkit 或 SSH 後門，並依技能來源與審查優先度（星數與倉庫年齡僅為訊號，並非惡意軟體定論）判讀被標記的 agent 技能腳本。
 - **清晰且跨環境相容的報告呈現** — 支援於支援內嵌頁面的 AI 客戶端輸出互動式 HTML 報告，並在 Markdown 報告中使用原生 **GitHub Flavored Markdown（GFM）Alerts**（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`）突顯判定結果、唯讀保證、注意事項與高風險處置警告，在 Orca Chat 與 GitHub 原生渲染，於純文字終端機／SSH 下亦可自然退回標準引言區塊閱讀。
+
+## 確定性報告管線（v1.4.0）
+
+`scripts/scan.py` 輸出機器可讀 JSON，每筆 finding 均附帶穩定的 `finding_key`（以 `{"category","code","path","title"}` 正規化 JSON 計算 SHA-256），而 [`scripts/render_report.py`](./scripts/render_report.py) 是 HTML/CSS/JS 與 GFM Markdown 呈現的唯一擁有者。AI Agent 絕不手寫報告版面。
+
+```bash
+RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"
+
+# 1. 確定性掃描 JSON（每筆 finding 均含 finding_key: f_<64 hex>）
+python3 scripts/scan.py --format json > "$RUN_DIR/scan.json"
+
+# 2. 選用 AI 判讀覆蓋層（schema_version: 1），寫入 "$RUN_DIR/triage.json"
+#    - language: "en" | "zh-TW"（須與 --lang 相符）
+#    - finding_assessments[].finding_key: 直接複製 scan.json 中的值（^f_[0-9a-f]{64}$）
+#    - recommended_next_steps: 僅限以下 4 個 Linux 鍵
+#      immediate_remediation, credential_rotation, optional_hardening, agent_skill_review
+
+# 3. 輸出 HTML 或 Markdown（en / zh-TW）
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --triage-json "$RUN_DIR/triage.json" \
+  --format html --lang en \
+  --output "$RUN_DIR/linux-security-scan-<unique>.html"
+
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --format markdown --lang zh-TW \
+  --output "$RUN_DIR/linux-security-scan-<unique>.md"
+```
+
+- **Orca 行內視覺（`$ORCA_CHAT_SCRATCH_DIR`）**：將 HTML 寫入 `$RUN_DIR` 內全新的單層唯一檔名（符合 `^[A-Za-z0-9._-]+\.html$`），再以 `::orca-visual` 前置行引用該檔名。切勿在 Markdown 文字中重複整份報告——僅保留 1–2 句開場白（可搭配一則對應的 GFM verdict alert）與 2–4 個唯讀優先的後續選項。
+- **固定章節順序（Option B）**：`Header` → `6 KPI Cards` → `Scan Coverage` → 條件顯示 `Baseline Diff` → `1. Host & Security Baseline` → `2. Findings` → `3. Timeline & Recent Context` → `4. Package Inventory, CVEs & Pending Updates` → `5. Agent Skills & GitHub Provenance` → `6. Recommended Next Steps` → 條件顯示 `7. Incident Response & Containment Guide`。章節 `1–6` 永遠保留固定插槽與標準化空狀態／略過訊息；`Baseline Diff` 僅於提供 `--diff` 時顯示；章節 `7` 僅於判定為 `Likely Compromised` 時顯示。此順序消除了舊版 Section 5 編號衝突。
+- **統一嚴重度標示與語言**：所有可見嚴重度指標、徽章與篩選藥丸在 `en` 與 `zh-TW` 均使用大寫英文 `HIGH`、`MEDIUM`、`LOW`——標準摘要為 `HIGH: X | MEDIUM: Y | LOW: Z`，篩選藥丸為 `All (N)` / `全部 (N)`、`HIGH (X)`、`MEDIUM (Y)`、`LOW (Z)`（`N = X + Y + Z`）。GFM alert 標記（`[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`）在兩種語言中皆保留英文，其餘標籤與內文則本地化。
+- **自包含且離線**：輸出的 HTML 不內嵌任何外部資源、搭載嚴格 CSP，且體積低於 `500 KiB`；`render_report.py` 不含任何網路／子行程／動態執行匯入，所有檔案 I/O 均經受保護的原子寫入函式（拒絕敏感路徑、不跟隨符號連結、拒絕多重硬連結）。
 
 ## 零機密外洩隱私架構
 
@@ -75,13 +109,16 @@ linux-security-scan-skill/
 │   ├── wordmark.svg          # 淺色模式標誌
 │   └── wordmark-dark.svg     # 深色模式標誌
 ├── SKILL.md                  # AI Skill 指令、報告範本、事件回應指南與零機密規則
-├── report-example.html       # 匿名化行內 HTML 報告範例
+├── report-example.html       # 匿名化行內 HTML 報告範例（由 render_report.py 產生）
 ├── scripts/
 │   ├── scan.py               # 唯讀 Linux 伺服器初篩腳本（預設完整掃描，Python 3.8+ 標準庫）
+│   ├── render_report.py      # 確定性 HTML/GFM Markdown 報告渲染器（en / zh-TW，<500 KiB）
 │   ├── packages.py           # 延遲載入的套件盤點、OSV CVE、快取更新、重開機與 EOL 模組
 │   └── skill_repos.py        # 延遲載入的未認證 api.github.com 技能倉庫健康度／星數模組
 ├── tests/
+│   ├── fixtures/             # 供 report-example.html 使用的匿名化 scan/triage JSON 測試資料
 │   ├── test_scan.py          # 單元測試與 AST 檔案存取／網路／唯讀指令稽核
+│   ├── test_render_report.py # 渲染器結構、AST、多語系、確定性與截斷測試
 │   ├── test_packages.py      # --packages 收集器、ELF Go 與 OSV 的 100% 離線模擬測試
 │   └── test_skill_repos.py   # --check-skill-repos 的 100% 離線模擬測試
 ├── LICENSE                   # MIT License
@@ -136,7 +173,20 @@ python3 scripts/scan.py --verbose --since-days 30
 python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
 python3 scripts/scan.py --file /tmp/suspicious
 
-# 執行單元測試與 AST 隱私稽核
+# 確定性報告管線：掃描 JSON -> 選用 triage JSON -> HTML 或 Markdown
+RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"
+python3 scripts/scan.py --format json > "$RUN_DIR/scan.json"
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --format html --lang en \
+  --output "$RUN_DIR/linux-security-scan-report.html"
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --triage-json "$RUN_DIR/triage.json" \
+  --format markdown --lang zh-TW \
+  --output "$RUN_DIR/linux-security-scan-report.md"
+
+# 執行單元測試、AST 隱私稽核與渲染器契約測試
 python3 -m unittest discover -s tests -v
 ```
 

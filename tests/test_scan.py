@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCAN_PATH = ROOT / "scripts" / "scan.py"
 PACKAGES_PATH = ROOT / "scripts" / "packages.py"
 SKILL_REPOS_PATH = ROOT / "scripts" / "skill_repos.py"
+RENDER_PATH = ROOT / "scripts" / "render_report.py"
 spec = importlib.util.spec_from_file_location("scan", SCAN_PATH)
 scan = importlib.util.module_from_spec(spec)
 sys.modules["scan"] = scan
@@ -311,8 +312,64 @@ class TestSourceAudit(unittest.TestCase):
         for forbidden in ("github_token", "gh_token", "authorization"):
             self.assertNotIn(forbidden, lowered, f"Forbidden credential literal in skill_repos.py: {forbidden}")
 
+    def test_render_report_py_guarded_io_and_sandbox(self):
+        if not RENDER_PATH.is_file():
+            self.skipTest("scripts/render_report.py not present yet")
+        tree = ast.parse(RENDER_PATH.read_text(encoding="utf-8"))
+        allowed_io = {"read_json_document", "write_output"}
+        forbidden_import_roots = {
+            "http", "socket", "ssl", "urllib", "subprocess", "requests",
+            "httpx", "aiohttp", "packages", "skill_repos",
+        }
+        file_violations = []
+        sandbox_violations = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".", 1)[0]
+                    if root in forbidden_import_roots or alias.name in forbidden_import_roots:
+                        sandbox_violations.append(f"import {alias.name} at line {node.lineno}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                root = mod.split(".", 1)[0]
+                if root in forbidden_import_roots or mod in forbidden_import_roots:
+                    sandbox_violations.append(f"from {mod} import {node.names[0].name} at line {node.lineno}")
+
+        def visit(node, func_stack):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func_stack = func_stack + [node.name]
+            if isinstance(node, ast.Call):
+                fn = node.func
+                cur_fn = func_stack[-1] if func_stack else "<module>"
+                if isinstance(fn, ast.Name):
+                    if fn.id == "open":
+                        if cur_fn not in allowed_io:
+                            file_violations.append(f"open() at line {node.lineno} in {cur_fn}")
+                    elif fn.id in ("eval", "exec", "compile", "__import__"):
+                        sandbox_violations.append(f"{fn.id}() at line {node.lineno} in {cur_fn}")
+                elif isinstance(fn, ast.Attribute):
+                    mod = fn.value.id if isinstance(fn.value, ast.Name) else None
+                    if fn.attr in ("read_text", "read_bytes", "write_text", "write_bytes", "read_file", "readfp"):
+                        if cur_fn not in allowed_io:
+                            file_violations.append(f"{fn.attr}() at line {node.lineno} in {cur_fn}")
+                    elif fn.attr == "open":
+                        if cur_fn not in allowed_io:
+                            file_violations.append(f"{mod or '<expr>'}.open() at line {node.lineno} in {cur_fn}")
+                    elif mod == "os" and fn.attr in ("system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnv"):
+                        sandbox_violations.append(f"os.{fn.attr}() at line {node.lineno} in {cur_fn}")
+            for child in ast.iter_child_nodes(node):
+                visit(child, func_stack)
+
+        visit(tree, [])
+        self.assertEqual(file_violations, [], "Unguarded file access in render_report.py:\n" + "\n".join(file_violations))
+        self.assertEqual(sandbox_violations, [], "Forbidden import/dynamic execution in render_report.py:\n" + "\n".join(sandbox_violations))
+
     def test_no_secret_dumping_or_mutating_commands_in_source(self):
-        for path in (SCAN_PATH, PACKAGES_PATH, SKILL_REPOS_PATH):
+        source_paths = [SCAN_PATH, PACKAGES_PATH, SKILL_REPOS_PATH]
+        if RENDER_PATH.is_file():
+            source_paths.append(RENDER_PATH)
+        for path in source_paths:
             src = path.read_text(encoding="utf-8")
             for forbidden in (
                 '"printenv"', "'printenv'",
@@ -1432,6 +1489,21 @@ class TestFullScanDefaults(unittest.TestCase):
         self.assertTrue(parser.parse_args(["--no-skill-repos", "--check-skill-repos"]).check_skill_repos)
         self.assertTrue(parser.parse_args(["--no-check-skill-repos", "--check-skill-repos"]).check_skill_repos)
 
+    def test_snapshot_carries_scan_time_matching_meta(self):
+        data = self._run_with_network_forbidden([
+            "--no-deep", "--no-packages", "--no-skill-repos",
+            "--no-auto-timeline", "--format", "json",
+        ])
+        self.assertRegex(data["meta"]["scan_time"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertEqual(data["snapshot"]["scan_time"], data["meta"]["scan_time"])
+
+        no_time = scan.extract_snapshot([], [], [], [], [], [], [], [], {}, [])
+        self.assertNotIn("scan_time", no_time)
+        with_time = scan.extract_snapshot(
+            [], [], [], [], [], [], [], [], {}, [], scan_time="2026-12-20 10:15:00",
+        )
+        self.assertEqual(with_time["scan_time"], "2026-12-20 10:15:00")
+
     def test_opt_out_fast_scan_skips_modules_offline(self):
         with mock.patch.object(scan, "_load_packages_module", side_effect=AssertionError("packages loaded")), \
              mock.patch.object(scan, "_load_skill_repos_module", side_effect=AssertionError("skill_repos loaded")):
@@ -1581,6 +1653,126 @@ class TestRegressionFixes(unittest.TestCase):
                 self.assertFalse(scan._is_standard_sourced_dotfile(str(aliases), str(bashrc)))
             finally:
                 scan.HOME_S = old_home
+
+
+class TestFindingKeyAndNotation(unittest.TestCase):
+    def _load_module(self, name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _report(self, findings, counts):
+        return {
+            "meta": {
+                "version": scan.VERSION,
+                "hostname": "h",
+                "user": "u",
+                "root": False,
+                "strict_privacy": False,
+                "scan_time": "2026-12-20 10:15:00",
+                "duration_sec": 0.1,
+                "counts": counts,
+                "verdict": "Needs Manual Review",
+            },
+            "baseline": {},
+            "findings": findings,
+        }
+
+    def test_finding_key_format_invariance_and_sensitivity(self):
+        base = {
+            "severity": "high",
+            "category": "ssh",
+            "code": "sshd_permit_root_login",
+            "path": "/etc/ssh/sshd_config",
+            "title": "SSH allows direct root login",
+            "ts": 1700000000.0,
+            "detail": "first detail",
+            "evidence": {"k": "v"},
+        }
+        key = scan.finding_key(base)
+        self.assertRegex(key, r"^f_[0-9a-f]{64}$")
+
+        # Invariant across severity/ts/detail/evidence/index/dict order.
+        mutated = dict(base)
+        mutated["severity"] = "low"
+        mutated["ts"] = 1800000000.0
+        mutated["detail"] = "completely different"
+        mutated["evidence"] = {"other": "value"}
+        self.assertEqual(scan.finding_key(mutated), key)
+        reordered = {k: base[k] for k in reversed(list(base.keys()))}
+        self.assertEqual(scan.finding_key(reordered), key)
+
+        # Sensitive to each identity field.
+        for field, value in (
+            ("category", "agent"),
+            ("code", "sshd_password_auth_enabled"),
+            ("path", "/etc/ssh/sshd_config.d/50-cloud-init.conf"),
+            ("title", "SSH allows direct root login (amended)"),
+        ):
+            changed = dict(base)
+            changed[field] = value
+            self.assertNotEqual(scan.finding_key(changed), key, field)
+
+        # Missing/None identity fields normalize to empty strings.
+        minimal = {"category": "ssh", "code": "x", "title": "t"}
+        self.assertEqual(scan.finding_key(minimal), scan.finding_key(dict(minimal, path=None)))
+
+    def test_make_finding_attaches_key_before_truncation(self):
+        long_detail = "x" * 600
+        item = scan.make_finding(
+            "medium", "ssh", "sshd_permit_root_login", "Root login",
+            path="/etc/ssh/sshd_config", detail=long_detail, ts=1700000000.0,
+        )
+        self.assertRegex(item["finding_key"], r"^f_[0-9a-f]{64}$")
+        self.assertEqual(item["finding_key"], scan.finding_key(item))
+        self.assertLessEqual(len(item["detail"]), 320)
+
+        same_identity = scan.make_finding(
+            "low", "ssh", "sshd_permit_root_login", "Root login",
+            path="/etc/ssh/sshd_config", detail="different",
+        )
+        self.assertEqual(same_identity["finding_key"], item["finding_key"])
+
+        no_path = scan.make_finding("low", "network", "exposed_port", "Port exposed")
+        self.assertEqual(no_path["finding_key"], scan.finding_key(no_path))
+        self.assertNotIn("path", no_path)
+
+    def test_format_text_notation_and_info_not_counted_as_hidden_low(self):
+        findings = [
+            scan.make_finding("low", "ssh", "low_code", "Low title"),
+            scan.make_finding("info", "ssh", "sshd_directive_overridden", "Info title"),
+        ]
+        report = self._report(findings, {"high": 1, "medium": 2, "low": 3, "info": 6})
+        out = scan.format_text(report)
+        self.assertIn("HIGH: 1 | MEDIUM: 2 | LOW: 3", out)
+        self.assertNotIn("HIGH=", out)
+        self.assertIn("(1 LOW finding(s) omitted", out)
+        self.assertNotIn("(2 LOW finding(s) omitted", out)
+        self.assertNotIn("INFO", out)
+
+        verbose_out = scan.format_text(report, verbose=True)
+        self.assertNotIn("LOW finding(s) omitted", verbose_out)
+        self.assertIn("[LOW]", verbose_out)
+        self.assertIn("[INFO]", verbose_out)
+
+    def test_targeted_around_json_has_baseline_and_scan_time(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = scan.main(["--around", "2026-12-19 10:30:00", "--window", "5", "--format", "json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["baseline"], {})
+        self.assertRegex(data["meta"]["scan_time"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertEqual(data["meta"]["version"], "1.4.0")
+
+    def test_version_lockstep_across_scanner_modules(self):
+        packages_mod = self._load_module("test_scan_packages_version", PACKAGES_PATH)
+        skill_repos_mod = self._load_module("test_scan_skill_repos_version", SKILL_REPOS_PATH)
+        self.assertEqual(scan.VERSION, "1.4.0")
+        self.assertEqual(packages_mod.DEFAULT_USER_AGENT, f"linux-security-scan/{scan.VERSION}")
+        self.assertEqual(skill_repos_mod.DEFAULT_VERSION, scan.VERSION)
 
 
 if __name__ == "__main__":

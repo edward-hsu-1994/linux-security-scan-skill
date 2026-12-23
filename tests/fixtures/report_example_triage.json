@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "language": "en",
+  "verdict": "Needs Manual Review",
+  "confidence": "High",
+  "verdict_summary": "Direct root SSH login with passwords is enabled and one internal Agent Skill has no public GitHub repository; no active intrusion indicators were found.",
+  "confidence_reason": "Scan ran as root (uid=0) with deep package checksum verification, package audit, and GitHub provenance checks enabled; 0 credential files were opened.",
+  "suspected_compromise_time": "None identified",
+  "finding_assessments": [
+    {
+      "finding_key": "f_e2a1564d93afe245fc2e16a436d0d7b0103a178d25079e1cd4d131e8757795b0",
+      "disposition": "needs_review",
+      "assessment": "Hardening gap in /etc/ssh/sshd_config rather than active compromise.",
+      "recommended_action": "Set PermitRootLogin prohibit-password or no after confirming non-root sudo SSH key access."
+    },
+    {
+      "finding_key": "f_429484be386fa7783040cc6c790ec5402bc950ee3362602fb37b2fdb6164c3e0",
+      "disposition": "needs_review",
+      "assessment": "The internal skill has no public GitHub repository; verify ownership and pin its commit.",
+      "recommended_action": "Review the skill content read-only and record an owner-approved pin or internal mirror."
+    },
+    {
+      "finding_key": "f_c91fd2b40f43026103342ccd07e818cb0b917d74188d1d7dd3009ddc5dad47a7",
+      "disposition": "likely_benign",
+      "assessment": "PasswordAuthentication is enabled in a cloud-init drop-in, increasing brute-force exposure.",
+      "recommended_action": "Disable SSH password authentication after confirming key-based access works."
+    },
+    {
+      "finding_key": "f_5ca64653e85aff70c0e742e3bfec4a7db9b4b58e9635bdff3af0b3744bc5d54f",
+      "disposition": "likely_benign",
+      "assessment": "Passwordless sudo is expected for the default cloud image user but broadens impact if the account is compromised.",
+      "recommended_action": "Restrict the sudoers rule to required commands or require a password for sudo."
+    },
+    {
+      "finding_key": "f_ebbd5b65a746c006d437ecc3f5271ff470193fff9e762fda0333d8aea22820e6",
+      "disposition": "needs_review",
+      "assessment": "PostgreSQL is bound to all interfaces; exposure depends on cloud security group and host firewall rules.",
+      "recommended_action": "Bind PostgreSQL to 127.0.0.1 or a private interface and restrict the cloud security group."
+    }
+  ],
+  "recommended_next_steps": {
+    "immediate_remediation": [
+      "Confirm whether PermitRootLogin yes is required before modifying /etc/ssh/sshd_config.",
+      "Restrict PostgreSQL port 5432/tcp in the cloud security group and host firewall."
+    ],
+    "credential_rotation": [
+      "No credential rotation is indicated; 0 credential files were opened and no compromise indicators were detected."
+    ],
+    "optional_hardening": [
+      "Disable SSH PasswordAuthentication and apply the 2 pending Ubuntu security updates.",
+      "Review passwordless sudo in /etc/sudoers.d/90-cloud-init-users and tighten the rule."
+    ],
+    "agent_skill_review": [
+      "Verify internal ownership of ops-runbook (404 on unauthenticated GitHub check) and pin its commit.",
+      "Review deploy-helper and linux-security-scan provenance and static findings before execution."
+    ]
+  }
+}

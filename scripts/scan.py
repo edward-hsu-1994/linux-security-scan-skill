@@ -99,7 +99,7 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 SELF_SKILL_ROOT = os.path.realpath(str(Path(__file__).resolve().parents[1]))
 
 
@@ -830,6 +830,18 @@ def check_package_owner(path: str) -> str:
     return ""
 
 
+def finding_key(f: dict) -> str:
+    """Stable deterministic finding identity for triage attachment (no index/ts/severity/detail/evidence)."""
+    identity = {
+        "category": str(f.get("category") or ""),
+        "code": str(f.get("code") or ""),
+        "path": str(f.get("path") or ""),
+        "title": str(f.get("title") or ""),
+    }
+    blob = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "f_" + hashlib.sha256(blob).hexdigest()
+
+
 def make_finding(
     severity: str,
     category: str,
@@ -847,7 +859,8 @@ def make_finding(
         "title": title,
     }
     if path:
-        item["path"] = path
+        item["path"] = str(path)
+    item["finding_key"] = finding_key(item)
     if detail:
         item["detail"] = redact(detail, 320)
     if ts:
@@ -4164,6 +4177,7 @@ def extract_snapshot(
     auth_keys: list,
     package_snapshot_items: list | None = None,
     agent_skill_items: list | None = None,
+    scan_time: str = "",
 ) -> dict:
     """Compact zero-secret baseline snapshot for --diff comparisons."""
     snap: dict[str, Any] = {
@@ -4184,6 +4198,8 @@ def extract_snapshot(
             for f in findings if f.get("category") != "packages"
         )),
     }
+    if scan_time:
+        snap["scan_time"] = scan_time
     if package_snapshot_items is not None:
         snap["packages"] = sorted(set(package_snapshot_items))
         snap["package_finding_keys"] = sorted(set(
@@ -4270,6 +4286,7 @@ def run_scan(args: argparse.Namespace) -> dict:
 
 def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
 
+    scan_wall_str = fmt_ts(time.time())
     warnings = []
     if not IS_LINUX:
         warnings.append(f"Host OS is {platform.system()}, not Linux; Linux-specific /proc, systemd, and kernel probes were skipped.")
@@ -4297,9 +4314,11 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
                 "root": UID == 0,
                 "os": platform.system(),
                 "strict_privacy": STRICT_PRIVACY,
+                "scan_time": scan_wall_str,
                 "duration_sec": round(time.monotonic() - t0, 2),
                 "warnings": warnings,
             },
+            "baseline": {},
             "timelines": [tl],
             "findings": [],
         }
@@ -4440,6 +4459,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         modules, suid_paths, listeners, containers, passwd_info, auth_keys,
         package_snapshot_items=package_snapshot_items,
         agent_skill_items=agent_skill_snapshot_items,
+        scan_time=scan_wall_str,
     )
 
     diff_result = None
@@ -4472,6 +4492,7 @@ def _run_scan_inner(args: argparse.Namespace, t0: float) -> dict:
         "root": UID == 0,
         "os": platform.system(),
         "strict_privacy": STRICT_PRIVACY,
+        "scan_time": scan_wall_str,
         "deep": bool(args.deep),
         "packages": bool(getattr(args, "packages", False)),
         "skill_repos": bool(getattr(args, "check_skill_repos", False)),
@@ -4576,14 +4597,14 @@ def format_text(report: dict, verbose: bool = False) -> str:
     if "counts" in meta:
         c = meta["counts"]
         lines.append(
-            f"Verdict: {meta.get('verdict')} (HIGH={c['high']} MEDIUM={c['medium']} LOW={c['low']}) | Credential files opened: 0"
+            f"Verdict: {meta.get('verdict')} (HIGH: {c['high']} | MEDIUM: {c['medium']} | LOW: {c['low']}) | Credential files opened: 0"
         )
     if meta.get("skipped_tier2"):
         lines.append(f"Skipped Tier-2 (--strict-privacy): {', '.join(meta['skipped_tier2'])}")
 
     lines.append("")
     shown = [f for f in findings if verbose or f["severity"] in (HIGH, MEDIUM)]
-    low_hidden = len(findings) - len(shown)
+    low_hidden = 0 if verbose else sum(1 for f in findings if f["severity"] == LOW)
     if not shown:
         lines.append("No HIGH or MEDIUM findings detected.")
     else:

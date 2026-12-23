@@ -15,7 +15,7 @@
 
 ---
 
-A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.3.1`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`, enabled by default), and installed AI Agent Skills security auditing with offline GitHub provenance and repository health/star evaluation (`--skill-dir`, `--check-skill-repos`, enabled by default).
+A read-only, secret-safe AI Agent Skill and standalone CLI triage script (`v1.4.0`) for auditing Linux servers and cloud VPS hosts (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch, Alpine, and container hosts) against SSH backdoors, cryptominers (XMRig, Kinsing, Outlaw, TeamTNT), `systemd`/`cron`/`udev`/`ld.so.preload` persistence, LKM rootkits, fileless `memfd` execution, webshells, risky SUID/capabilities, exposed database/Docker ports, container escapes, package CVEs / pending OS security updates / kernel reboot / distro EOL (`--packages`, enabled by default), and installed AI Agent Skills security auditing with offline GitHub provenance and repository health/star evaluation (`--skill-dir`, `--check-skill-repos`, enabled by default).
 
 Looking for macOS? See the sibling project [macos-security-scan-skill](https://github.com/edward-hsu-1994/macos-security-scan-skill).
 
@@ -30,6 +30,40 @@ Most steps in Linux server incident triage are deterministic. Running them in a 
 - **Runs fast & saves tokens** — inspects `/proc`, sockets, persistence directories, kernel modules, staging areas, and containers in ~1–2s, emitting severity-ranked (`HIGH` / `MEDIUM` / `LOW`) findings instead of megabytes of raw logs.
 - **Lets the AI focus on judgment** — separating expected cloud-init defaults, observability containers, and post-update deleted daemon binaries from genuine cryptominers, rootkits, or unauthorized SSH backdoors, and triaging flagged agent-skill scripts against their provenance and review priority (stars/age are signals, not malware verdicts).
 - **Rich, portable report delivery** — supports inline interactive HTML reports when the host UI allows it, and structures Markdown reports with native **GitHub Flavored Markdown (GFM) Alerts** (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) that render natively in Orca Chat and GitHub while falling back cleanly to standard blockquotes in plain terminals/SSH.
+
+## Deterministic Report Pipeline (v1.4.0)
+
+`scripts/scan.py` emits machine-readable JSON where every finding carries a stable `finding_key` (SHA-256 over canonical `{"category","code","path","title"}`), and [`scripts/render_report.py`](./scripts/render_report.py) is the single owner of HTML/CSS/JS and GFM Markdown presentation. The AI agent never hand-authors report layouts.
+
+```bash
+RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"
+
+# 1. Deterministic scan JSON (each finding includes finding_key: f_<64 hex>)
+python3 scripts/scan.py --format json > "$RUN_DIR/scan.json"
+
+# 2. Optional AI triage overlay (schema_version: 1) written to "$RUN_DIR/triage.json"
+#    - language: "en" | "zh-TW" (must match --lang)
+#    - finding_assessments[].finding_key: copied verbatim from scan.json (^f_[0-9a-f]{64}$)
+#    - recommended_next_steps: exactly the 4 Linux keys
+#      immediate_remediation, credential_rotation, optional_hardening, agent_skill_review
+
+# 3. Render HTML or Markdown (en / zh-TW)
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --triage-json "$RUN_DIR/triage.json" \
+  --format html --lang en \
+  --output "$RUN_DIR/linux-security-scan-<unique>.html"
+
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --format markdown --lang zh-TW \
+  --output "$RUN_DIR/linux-security-scan-<unique>.md"
+```
+
+- **Orca inline visuals (`$ORCA_CHAT_SCRATCH_DIR`)**: write HTML to a fresh bare unique filename inside `$RUN_DIR` (matching `^[A-Za-z0-9._-]+\.html$`), then reference it from a `::orca-visual` lead-in. Do not duplicate the report in Markdown text—write only a 1–2 sentence lead-in plus 2–4 read-only-first next-step options below the embed.
+- **Canonical section order (Option B)**: `Header` → `6 KPI Cards` → `Scan Coverage` → conditional `Baseline Diff` → `1. Host & Security Baseline` → `2. Findings` → `3. Timeline & Recent Context` → `4. Package Inventory, CVEs & Pending Updates` → `5. Agent Skills & GitHub Provenance` → `6. Recommended Next Steps` → conditional `7. Incident Response & Containment Guide`. Sections `1–6` are always visible in fixed slots with standardized empty/skipped messages; `Baseline Diff` appears only when `--diff` is present; Section `7` appears only when the verdict is `Likely Compromised`. This eliminates the legacy Section 5 numbering collision.
+- **Unified severity notation & languages**: human-visible severity metrics, badges, and filter pills use uppercase English tokens in both `en` and `zh-TW`—canonical summary `HIGH: X | MEDIUM: Y | LOW: Z`, filter pills `All (N)` / `全部 (N)`, `HIGH (X)`, `MEDIUM (Y)`, `LOW (Z)` where `N = X + Y + Z`. GFM alert markers (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) stay English in both languages while labels and body text are localized.
+- **Self-contained & offline**: rendered HTML embeds zero external assets, ships a strict CSP, and stays under `500 KiB`; `render_report.py` has zero network/subprocess/dynamic-exec imports and routes all I/O through guarded, atomic writers (sensitive-path refusal, no symlink following, no multi-hardlink writes).
 
 ## Zero-Secret-Leak Privacy Architecture
 
@@ -75,13 +109,16 @@ linux-security-scan-skill/
 │   ├── wordmark.svg          # Light-mode wordmark
 │   └── wordmark-dark.svg     # Dark-mode wordmark
 ├── SKILL.md                  # AI Skill instructions, report template, IR guide & zero-secret rules
-├── report-example.html       # Anonymized inline HTML report layout example
+├── report-example.html       # Anonymized inline HTML report example (generated by render_report.py)
 ├── scripts/
 │   ├── scan.py               # Read-only Linux server triage script (full scan by default, Python 3.8+ stdlib)
+│   ├── render_report.py      # Deterministic HTML/GFM Markdown report renderer (en / zh-TW, <500 KiB)
 │   ├── packages.py           # Lazy-loaded package inventory, OSV CVE, cached OS update, reboot & EOL module
 │   └── skill_repos.py        # Lazy-loaded unauthenticated api.github.com skill repo health/star module
 ├── tests/
+│   ├── fixtures/             # Anonymized scan/triage JSON fixtures for report-example.html
 │   ├── test_scan.py          # Unit tests & AST file-access / network / read-only command audit
+│   ├── test_render_report.py # Renderer schema, AST, localization, determinism & truncation tests
 │   ├── test_packages.py      # 100% offline mocked unit tests for --packages collectors, ELF Go & OSV
 │   └── test_skill_repos.py   # 100% offline mocked unit tests for --check-skill-repos
 ├── LICENSE                   # MIT License
@@ -136,7 +173,20 @@ python3 scripts/scan.py --verbose --since-days 30
 python3 scripts/scan.py --around "2026-12-19 10:30:00" --window 30
 python3 scripts/scan.py --file /tmp/suspicious
 
-# Run unit tests & AST privacy audit
+# Deterministic report pipeline: scan JSON -> optional triage JSON -> HTML or Markdown
+RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"
+python3 scripts/scan.py --format json > "$RUN_DIR/scan.json"
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --format html --lang en \
+  --output "$RUN_DIR/linux-security-scan-report.html"
+python3 scripts/render_report.py \
+  --scan-json "$RUN_DIR/scan.json" \
+  --triage-json "$RUN_DIR/triage.json" \
+  --format markdown --lang zh-TW \
+  --output "$RUN_DIR/linux-security-scan-report.md"
+
+# Run unit tests, AST privacy audits & renderer contracts
 python3 -m unittest discover -s tests -v
 ```
 

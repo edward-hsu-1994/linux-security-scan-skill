@@ -34,7 +34,7 @@ DEFAULT_MAX_REPOS = 40
 MAX_REPO_CHECKS = DEFAULT_MAX_REPOS
 API_TIMEOUT = 8.0
 API_MAX_BYTES = 1024 * 1024
-DEFAULT_VERSION = "1.3.1"
+DEFAULT_VERSION = "1.4.0"
 
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")

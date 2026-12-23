@@ -15,7 +15,7 @@ description: >-
   CVEs, audit installed AI agent skills, or investigate a suspected intrusion.
 ---
 
-# Linux Server & Cloud VPS Security Scan
+# Linux Server & Cloud VPS Security Scan (v1.4.0)
 
 Perform a strictly **read-only**, **secret-safe**, and **distro-portable**
 security audit using [`scripts/scan.py`](./scripts/scan.py), then apply Linux
@@ -98,24 +98,24 @@ This skill works over plain SSH/terminal or inside rich AI clients:
     or Markdown report) **before** offering next steps. Do NOT call a blocking
     choice tool in the same turn that renders the report.
 - **Inline Interactive HTML Visuals (Preferred When Supported)**:
-  When inline interactive HTML rendering is available, prefer rendering the
-  report as an interactive HTML page using
-  [`report-example.html`](./report-example.html) as a styling/layout reference
-  (with severity filter pills, keyword search, and one-click copy-path buttons
-  for sandboxed iframes). Do NOT duplicate the report in Markdown text—write
-  only a 1–2 sentence lead-in (optionally wrapped in one matching GFM verdict
-  alert) plus 2–4 read-only-first next-step options in plain text below the
-  embed.
+  Render the report with [`scripts/render_report.py`](./scripts/render_report.py)
+  (the single owner of HTML/CSS/JS and Markdown presentation) and embed the
+  generated HTML file via the host's inline visual lead-in (e.g.
+  `::orca-visual <bare-filename.html>`). Do NOT hand-author HTML or duplicate
+  the report in Markdown text—write only a 1–2 sentence lead-in (optionally one
+  matching GFM verdict alert) plus 2–4 read-only-first next-step options in
+  plain text below the embed. See **Step 3** for the `$ORCA_CHAT_SCRATCH_DIR`
+  bare-filename workflow.
 - **GFM Alerts for Report Callouts (Orca Chat & GitHub Native)**:
   Use GitHub Flavored Markdown Alerts selectively in Markdown reports (and
   optionally for a single 1–2 sentence verdict lead-in alongside an inline HTML
   embed) so verdicts, read-only guarantees, caveats, and high-risk containment
   warnings stand out cleanly in Orca Chat and GitHub while falling back
   gracefully to standard blockquotes in plain terminals/SSH:
-  - `> [!CAUTION]` — `Likely Compromised` verdict banner, or Section 5
-    containment warnings (isolate host first, rebuild on LKM rootkit/trojanized
-    binary, never rotate credentials on a compromised host, explicit
-    confirmation before destructive actions).
+  - `> [!CAUTION]` — `Likely Compromised` verdict banner, or Section 7
+    (`Incident Response & Containment Guide`) warnings (isolate host first,
+    rebuild on LKM rootkit/trojanized binary, never rotate credentials on a
+    compromised host, explicit confirmation before destructive actions).
   - `> [!WARNING]` — `Needs Manual Review` verdict banner, or conditional
     callouts for high-severity CVEs, EOL distro, pending kernel reboot,
     exposed high-risk ports, or suspicious low-trust skills.
@@ -147,11 +147,13 @@ This skill works over plain SSH/terminal or inside rich AI clients:
 
 Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` and run the
 **complete read-only audit in a single pass** with Python 3.8+ (stdlib only).
-`--deep`, `--packages`, and `--check-skill-repos` are enabled by default:
+`--deep`, `--packages`, and `--check-skill-repos` are enabled by default.
+Always capture the scan as JSON for the deterministic renderer pipeline:
 
 ```bash
 SKILL_DIR="<directory containing this SKILL.md>"
-python3 "$SKILL_DIR/scripts/scan.py"
+RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"
+python3 "$SKILL_DIR/scripts/scan.py" --format json > "$RUN_DIR/scan.json"
 ```
 
 - **Extra skill directories**: If you know of additional workspace, project, or
@@ -338,92 +340,90 @@ delivering the report:
     - Note any rate-limit or coverage caveats from
       `agent_skills.repo_check.coverage_notes`.
 
-### 3. Deliver the Report (Required Scan Report Template)
+### 3. Deliver the Report (Deterministic Renderer Pipeline)
 
-Respond in the **same language as the user** (translate headings/labels
-naturally while preserving exact paths, timestamps, PIDs, ports, hashes, and
-clickable `[basename](file:///absolute/path)` links).
+Respond in the **same language as the user** (`en` or `zh-TW`). The AI agent
+**never hand-authors HTML, CSS, JavaScript, or ad-hoc Markdown layouts**:
+[`scripts/render_report.py`](./scripts/render_report.py) is the single owner of
+presentation and deterministically renders both formats from `scan.json` and an
+optional AI triage overlay. Exact paths, timestamps, PIDs, ports, and hashes
+must be preserved verbatim from the scan/triage JSON.
 
-If inline HTML is supported, deliver the report inside the HTML page (adapting
-[`report-example.html`](./report-example.html) to actual findings) and do NOT
-duplicate it in Markdown text. Otherwise output this Markdown template:
+#### Pipeline
 
-```markdown
-# Linux Server Security Scan Report
+1. **Scan JSON** (Step 1):
+   ```bash
+   python3 "$SKILL_DIR/scripts/scan.py" --format json > "$RUN_DIR/scan.json"
+   ```
+2. **Optional AI triage JSON** (`"$RUN_DIR/triage.json"`, `schema_version: 1`):
+   - Allowed top-level keys: `schema_version` (must be integer `1`), `language`
+     (`en` or `zh-TW`, must match `--lang`), `verdict`
+     (`No Compromise Detected` | `Needs Manual Review` | `Likely Compromised`),
+     `confidence` (`High` | `Medium` | `Low`), `verdict_summary`,
+     `confidence_reason`, `suspected_compromise_time`, `finding_assessments`,
+     `recommended_next_steps`.
+   - `finding_assessments`: list of objects with `finding_key` (the exact
+     `f_<64 hex>` value copied verbatim from `scan.json`), `disposition`
+     (`malicious` | `suspicious` | `needs_review` | `likely_benign` | `benign` |
+     `informational`), `assessment`, and optional `recommended_action`. Never
+     invent or recompute `finding_key` values—copy them from `scan.json`.
+   - `recommended_next_steps`: object with **only** these four Linux keys:
+     `immediate_remediation`, `credential_rotation`, `optional_hardening`,
+     `agent_skill_review`. Each maps to a list of concrete strings.
+   - Without a triage overlay, the renderer never auto-declares
+     `Likely Compromised` and reports Confidence `Medium` or `Low` (Verdict
+     Isolation for package CVEs/EOL is preserved).
+3. **Render HTML or Markdown**:
+   ```bash
+   python3 "$SKILL_DIR/scripts/render_report.py" \
+     --scan-json "$RUN_DIR/scan.json" \
+     [--triage-json "$RUN_DIR/triage.json"] \
+     --format html|markdown --lang en|zh-TW \
+     --output "$RUN_DIR/linux-security-scan-<unique>.html"
+   ```
+   Use `--format markdown --output -` (or `.md`) when inline HTML is
+   unavailable or a Markdown report is requested.
 
-> [!NOTE | !WARNING | !CAUTION]
-> *(Pick one exact marker matching Verdict — `[!NOTE]` for `No Compromise Detected`, `[!WARNING]` for `Needs Manual Review`, `[!CAUTION]` for `Likely Compromised`)*
-> **Verdict: `<No Compromise Detected | Needs Manual Review | Likely Compromised>`** — `<1–2 sentence executive summary + Confidence & root/non-root visibility note>`
+#### Orca Inline Visual Workflow (`$ORCA_CHAT_SCRATCH_DIR`)
 
-- **Confidence**: <High | Medium | Low> — <1-sentence reason, incl. root/non-root visibility>
-- **Environment**: `<hostname>` | `<distro>` | Kernel `<release>` (`<arch>`) | Virt/Container: `<type>` | User: `<user>` (`root=<bool>`)
-- **Privacy & Coverage**: Mode=`<standard|strict-privacy>` | Deep pkg verify=`<yes|no>` | Packages=`<off|online|offline|strict-privacy-offline>` | Agent Skills=`<discovered>` / Repo check=`<off|online|offline|strict-privacy-offline>` | Credential files opened=`0`
+- Resolve `RUN_DIR="${ORCA_CHAT_SCRATCH_DIR:-/tmp}"` in the shell;
+  `render_report.py` itself never reads environment variables.
+- Write HTML to a **fresh bare unique filename** inside `$RUN_DIR` (matching
+  `^[A-Za-z0-9._-]+\.html$`), e.g.
+  `--output "$RUN_DIR/linux-security-scan-$(date +%s)-$RANDOM.html"`.
+- Embed with the host's `::orca-visual` lead-in pointing at that bare filename.
+  Do **not** duplicate the report in Markdown text: write only a 1–2 sentence
+  lead-in (optionally one matching GFM verdict alert) plus 2–4 read-only-first
+  next-step options in plain text below the embed.
 
----
+#### Canonical Section Order (Owner-Confirmed Option B, Locked)
 
-## 1. Host & Security Baseline
+`Header` → `6 KPI Cards` → `Scan Coverage` → *(conditional)* `Baseline Diff` →
+`1. Host & Security Baseline` → `2. Findings` → `3. Timeline & Recent Context`
+→ `4. Package Inventory, CVEs & Pending Updates` → `5. Agent Skills & GitHub
+Provenance` → `6. Recommended Next Steps` → *(conditional)* `7. Incident
+Response & Containment Guide`.
 
-| Control | Status | Assessment |
-| :--- | :--- | :--- |
-| SELinux / AppArmor | `<status>` | `<OK / Hardening note>` |
-| Firewall (`ufw`/`firewalld`/`nft`) | `<status>` | `<OK / Verify cloud SG>` |
-| SSH (`sshd_config` & `authorized_keys`) | `<summary>` | `<OK / Risk note>` |
-| Accounts (UID 0 & Login Shells) | `<summary>` | `<OK / Risk note>` |
-| Kernel Hardening (ASLR / Taint) | `<summary>` | `<OK / Risk note>` |
-| Containers & Exposed Ports | `<summary>` | `<OK / Risk note>` |
+- Sections `1–6` are **always visible** in fixed slots with standardized
+  empty/skipped messages (e.g., `--no-packages` renders the Section 4 skipped
+  message instead of omitting the section).
+- `Baseline Diff` renders only when a `--diff` result is present.
+- `7. Incident Response & Containment Guide` renders only when the Verdict is
+  `Likely Compromised`.
+- This layout eliminates the legacy Section 5 numbering collision.
 
-## 2. Suspicious & Notable Findings
+#### Unified Severity Notation & Languages
 
-### High / Medium Priority
-*(If none: state "None — all inspected services, processes, listeners, kernel modules, staging areas, and containers passed verification.")*
-- **[`<SEVERITY>`] `<Title>`** — [basename](file:///absolute/path)
-  - **Timestamp / PID**: `<YYYY-MM-DD HH:MM:SS or pid=...>`
-  - **Evidence**: `<cmdline / port / ELF arch / SHA-256 / package owner>`
-  - **Triage Assessment**: `<Active threat indicator vs. Misconfiguration/hardening note>`
-
-### Low Priority & Hygiene Notes
-- **[`LOW`] `<Title>`** — [basename](file:///absolute/path) — `<brief explanation>`
-
-## 3. Compromise Timeline & Recent Context
-
-- **Suspected Time of Compromise**: `<YYYY-MM-DD HH:MM:SS & correlated artifact, or "None identified">`
-- **Recent Activity (Last `<N>` Days)**: `<count>` modified systemd/cron/SSH items, `<count>` processes inspected, `<count>` listeners, `<count>` running containers.
-
-## 4. Package Inventory, CVEs & Pending Updates *(Include Only When `--packages` Was Run)*
-
-- **OS Health**: Distro EOL=`<status / date>` | Reboot Required=`<yes/no>` | Pending OS Security Updates=`<count>` | Cache Age=`<N days>`
-- **Package Summary**: `<total>` installed (`<vulns>` vulnerable, `<outdated>` outdated) across `<ecosystems>`
-- **Notable Available Updates & Coverage Notes**: `<top pending updates and any coverage_notes>`
-
-*(Optional single conditional alert if relevant: `> [!WARNING]` for urgent high-severity CVEs / EOL distro / pending kernel reboot, OR `> [!NOTE]` for CVE Verdict Isolation / local cache staleness / distro-tracker caveats.)*
-
-## 5. Installed AI Agent Skills & GitHub Provenance *(Include When Skills Were Discovered)*
-
-- **Discovery Summary**: `<total>` skill(s) discovered (`<self_scanner>` self-scanner) | GitHub provenance=`<count>` | Repo check=`<off|online|offline|strict-privacy-offline>`
-- **Skills**:
-
-| Skill | Canonical Path | GitHub Repo | Stars / Status | Script / SKILL.md Verdict |
-| :--- | :--- | :--- | :--- | :--- |
-| `<name>` | `<realpath>` | `<owner/repo or local_only / builtin>` | `<stars + trust tier, archived / disabled / 404 / transferred / not checked>` | `<clean / flagged: skill_script_* / skill_md_* / manual review needed>` |
-
-- **Coverage / Rate-Limit Notes**: `<agent_skills.repo_check.coverage_notes or "none">`
-
-> [!NOTE]
-> Low GitHub stars, new repositories (`<30d`), unauthenticated `404` (which also occurs for private repos), and `local_only` provenance are review-priority signals—not standalone proof of malware.
-
-## 6. Recommended Next Steps *(Read-Only — No Changes Made)*
-
-> [!IMPORTANT]
-> **Read-Only Audit**: 0 files modified, 0 services stopped, 0 processes killed, and 0 credential files opened. Explicit confirmation is required before running any remediation or hardening command. *(If `root=false`, note limited visibility into `/root/.ssh`, `/etc/sudoers`, other users' `/proc/<pid>/exe`, and `iptables`/`ufw`.)*
-
-1. **Immediate Containment / Remediation** *(requires your confirmation before any action)*: `<specific actions or "No remediation required.">`
-2. **Credential & Key Rotation**: `<SSH keys, cloud IAM/instance credentials, DB/API tokens if compromised>`
-3. **Hardening Recommendations**: `<e.g., disable PasswordAuthentication, bind Redis/Docker to localhost, enable ufw/nftables>`
-4. **Agent Skill Review**: `<remove or pin untrusted local_only / low-trust skills with HIGH static findings, inspect flagged scripts, and rotate any credentials exposed to them>`
-
-> [!TIP]
-> Save a clean JSON baseline (`python3 scripts/scan.py --format json > baseline.json`) for future `--diff` drift detection, and re-run with `sudo` if non-root visibility limits applied.
-```
+- All human-visible severity metrics, badges, and filter pills use uppercase
+  English tokens `HIGH`, `MEDIUM`, `LOW` in both `en` and `zh-TW`:
+  canonical summary `HIGH: X | MEDIUM: Y | LOW: Z`; filter pills
+  `All (N)` / `全部 (N)`, `HIGH (X)`, `MEDIUM (Y)`, `LOW (Z)` where `N = X + Y + Z`.
+- `scan.py` text output uses the same `HIGH: X | MEDIUM: Y | LOW: Z` notation.
+- GFM alert markers `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
+  `[!CAUTION]` and severity tokens stay in English in both languages; labels
+  and body text are localized.
+- Rendered HTML is self-contained, offline (zero external assets), CSP-locked,
+  and capped under `500 KiB`.
 
 ### 4. Offer Next Steps (After the Complete Report Is Rendered)
 
@@ -436,7 +436,7 @@ blocking interactive choice tool in the same turn that renders the report). Do
 baseline for future `--diff`, deeper forensics on a specific flagged artifact,
 or user-confirmed remediation/hardening).
 
-### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found)*
+### 5. Incident Response & Containment Guide *(Only If Active Compromise Is Found — Rendered as Report Section 7)*
 
 > [!CAUTION]
 > **Contain before cleanup & never rotate credentials on a compromised host.**

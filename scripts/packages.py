@@ -41,6 +41,8 @@ except ImportError:  # pragma: no cover
 
 HIGH, MEDIUM, LOW, INFO = "high", "medium", "low", "info"
 
+DEFAULT_USER_AGENT = "linux-security-scan/1.4.0"
+
 ALLOWED_HTTPS_HOSTS = frozenset((
     "api.osv.dev",
     "pypi.org",
@@ -247,7 +249,7 @@ def _https_request(
     headers: dict[str, str] | None = None,
     timeout: float = 8.0,
     max_bytes: int = 2 * 1024 * 1024,
-    user_agent: str = "linux-security-scan/1.3.1",
+    user_agent: str = DEFAULT_USER_AGENT,
 ) -> bytes:
     """Perform an HTTPS request strictly confined to ALLOWED_HTTPS_HOSTS."""
     _validate_https_url(url)
@@ -276,7 +278,7 @@ def _https_json(
     payload: Any = None,
     timeout: float = 8.0,
     max_bytes: int = 2 * 1024 * 1024,
-    user_agent: str = "linux-security-scan/1.3.1",
+    user_agent: str = DEFAULT_USER_AGENT,
 ) -> Any:
     body = None
     headers: dict[str, str] = {}
